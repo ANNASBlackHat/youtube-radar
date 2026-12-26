@@ -96,6 +96,15 @@ class Settings(BaseSettings):
     telegram_token: str = ""
     telegram_chat_id: str = ""
     gemini_api_key: str = ""
+    gemini_model: str = "gemini-2.5-flash"
+    monid_api_key: str = ""
+    munid_api_key: str = ""
+
+    @model_validator(mode="after")
+    def _alias_munid_key(self) -> Settings:
+        if not self.monid_api_key and self.munid_api_key:
+            self.monid_api_key = self.munid_api_key
+        return self
 
     @field_validator(
         "youtube_api_key",
@@ -104,6 +113,9 @@ class Settings(BaseSettings):
         "telegram_token",
         "telegram_chat_id",
         "gemini_api_key",
+        "gemini_model",
+        "monid_api_key",
+        "munid_api_key",
         mode="before",
     )
     @classmethod

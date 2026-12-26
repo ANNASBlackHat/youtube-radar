@@ -214,7 +214,17 @@ def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="youtube_radar.pipeline.runner")
     parser.add_argument(
         "--mode",
-        choices=["discover", "snapshot", "all", "evaluate", "watch", "learn", "metrics"],
+        choices=[
+            "discover",
+            "snapshot",
+            "all",
+            "evaluate",
+            "watch",
+            "learn",
+            "metrics",
+            "enrich",
+            "idea-cards",
+        ],
         required=True,
     )
     parser.add_argument("--niche", required=True)
@@ -361,6 +371,65 @@ def main(argv: list[str] | None = None) -> int:
             print(json.dumps({"mode": "metrics", "result": asdict(report)}, default=str))
         else:
             print(format_weekly_metrics_message(report))
+        return 0
+
+    if args.mode == "enrich":
+        if not use_mongo:
+            raise SystemExit("--mode enrich requires MongoDB (--storage mongo / MONGODB_URI)")
+        from dataclasses import asdict
+        from youtube_radar.sources.enrichment import EnrichmentService
+        from youtube_radar.sources.monid import MonidAdapter
+        from youtube_radar.sources.ytdlp import YtDlpAdapter
+
+        monid = (
+            MonidAdapter(
+                api_key=settings.monid_api_key,
+                quota=DBQuotaLedger(db),
+                breaker=DBCircuitBreaker(),
+            )
+            if settings.monid_api_key
+            else None
+        )
+        svc = EnrichmentService(monid=monid, ytdlp=YtDlpAdapter())
+        alerted = repo.list_videos(niche=args.niche, status="alerted", limit=10)
+
+        async def _enrich() -> list[dict[str, Any]]:
+            results: list[dict[str, Any]] = []
+            try:
+                for v in alerted:
+                    t = await svc.fetch_transcript(v.video_id)
+                    results.append(
+                        {
+                            "video_id": v.video_id,
+                            "transcript_source": t.source if t else None,
+                            "has_transcript": bool(t and t.text),
+                        }
+                    )
+                return results
+            finally:
+                if monid is not None and hasattr(monid, "aclose"):
+                    await monid.aclose()
+
+        enriched = asyncio.run(_enrich())
+        out = {"mode": "enrich", "result": {"count": len(enriched), "items": enriched}}
+        print(json.dumps(out, default=str) if args.as_json else f"enrich: {out['result']}")
+        return 0
+
+    if args.mode == "idea-cards":
+        if not use_mongo:
+            raise SystemExit("--mode idea-cards requires MongoDB (--storage mongo / MONGODB_URI)")
+        from youtube_radar.ai.client import AIConfig, GeminiClient
+        from youtube_radar.ai.tasks import generate_idea_card
+
+        ai_client = (
+            GeminiClient(AIConfig(api_key=settings.gemini_api_key, model=settings.gemini_model))
+            if settings.gemini_api_key
+            else None
+        )
+        alerted = repo.list_videos(niche=args.niche, status="alerted", limit=10)
+        cards = [generate_idea_card(v, client=ai_client).model_dump() for v in alerted]
+        out = {"mode": "idea-cards", "result": {"count": len(cards), "cards": cards}}
+        print(json.dumps(out, default=str) if args.as_json else f"idea-cards: {out['result']}")
         return 0
 
     async def _run() -> dict[str, Any]:
