@@ -188,7 +188,12 @@ class YouTubeAPIAdapter:
         owner = (snippet.get("owner") or {}) if isinstance(snippet.get("owner"), dict) else {}
         tags = list(snippet.get("tags") or [])
         owner_refs = snippet.get("ownerId")
-        channel_id = owner.get("channelId") or owner_refs or None
+        channel_id = (
+            snippet.get("channelId")
+            or owner.get("channelId")
+            or owner_refs
+            or None
+        )
 
         return NormalizedVideo(
             video_id=item.get("id", ""),
@@ -317,6 +322,29 @@ class YouTubeAPIAdapter:
                     comment_count=_int_or_none(stats.get("commentCount")),
                     extra={"status": item.get("status")},
                 )
+        return result
+
+    async def batch_fetch_videos(
+        self, video_ids: list[str]
+    ) -> dict[str, NormalizedVideo]:
+        """Batched ``videos.list`` metadata lookup, up to 50 IDs per call."""
+        result: dict[str, NormalizedVideo] = {}
+        for i in range(0, len(video_ids), 50):
+            chunk = [vid for vid in video_ids[i : i + 50] if vid]
+            if not chunk:
+                continue
+            data = await self._get(
+                "/videos",
+                params={
+                    "part": "snippet,contentDetails,statistics,status",
+                    "id": ",".join(chunk),
+                    "maxResults": 50,
+                },
+            )
+            for item in data.get("items", []):
+                norm = self._video_item_to_normalized(item)
+                if norm.video_id:
+                    result[norm.video_id] = norm
         return result
 
     async def batch_get_channels(

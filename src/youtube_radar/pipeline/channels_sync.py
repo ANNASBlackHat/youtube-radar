@@ -103,6 +103,35 @@ async def sync_channels_for_videos(
     """Backfill/refresh ``channels`` for videos in ``niche`` using batched ``channels.list``."""
     now = now or datetime.now(timezone.utc)
     videos = repo.list_videos(niche=niche, limit=10_000)
+
+    # Backfill missing video.channel_id (and metadata) in batches of 50 if needed.
+    missing_cid_videos = [v for v in videos if not v.channel_id and v.video_id]
+    if missing_cid_videos and api_adapter is not None and hasattr(api_adapter, "batch_fetch_videos"):
+        missing_vids = [v.video_id for v in missing_cid_videos]
+        if quota_ledger is None or quota_ledger.can_consume("youtube_other", cost=max(1, (len(missing_vids) + 49) // 50)):
+            try:
+                fetched_videos = await api_adapter.batch_fetch_videos(missing_vids)
+                if quota_ledger is not None:
+                    quota_ledger.consume("youtube_other", cost=max(1, (len(missing_vids) + 49) // 50))
+                for v in missing_cid_videos:
+                    norm_v = fetched_videos.get(v.video_id)
+                    if norm_v and norm_v.channel_id:
+                        v.channel_id = norm_v.channel_id
+                        repo._db.videos.update_one(
+                            {"video_id": v.video_id},
+                            {
+                                "$set": {
+                                    "channel_id": norm_v.channel_id,
+                                    "channel_title": norm_v.channel_title,
+                                    "duration_seconds": norm_v.duration_seconds,
+                                    "made_for_kids": norm_v.made_for_kids,
+                                    "updated_at": now,
+                                }
+                            },
+                        )
+            except Exception as exc:
+                log.warning("batch_fetch_videos backfill failed: %s", exc)
+
     unique_cids = sorted({v.channel_id for v in videos if v.channel_id})
     result = ChannelSyncResult(niche=niche, unique_channels=len(unique_cids))
 
