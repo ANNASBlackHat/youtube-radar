@@ -120,6 +120,21 @@ DEFAULT_NICHES: dict[str, NicheConfig] = {
 
 
 def load_niche(niche: str) -> NicheConfig:
+    try:
+        from youtube_radar.config import load_config
+
+        app_cfg = load_config()
+        if niche in app_cfg.niches:
+            nc = app_cfg.niches[niche]
+            return NicheConfig(
+                niche=niche,
+                keywords=list(nc.seed_keywords),
+                watched_channels=[],
+                snapshot_window_hours=nc.discovery.snapshot_max_age_hours,
+                search_window_hours=nc.discovery.published_after_hours,
+            )
+    except Exception:
+        pass
     if niche in DEFAULT_NICHES:
         return DEFAULT_NICHES[niche]
     return NicheConfig(niche=niche, keywords=[niche.replace("_", " ")])
@@ -209,19 +224,60 @@ def main(argv: list[str] | None = None) -> int:
         default="youtube_api",
     )
     parser.add_argument("--api-key", default=None)
+    parser.add_argument(
+        "--storage",
+        choices=["auto", "mongo", "memory"],
+        default="auto",
+    )
     parser.add_argument("--json", action="store_true", dest="as_json")
     parser.add_argument("--log-level", default="WARNING")
     args = parser.parse_args(argv)
 
     logging.basicConfig(level=args.log_level.upper())
 
+    from youtube_radar.config import load_settings
+
+    settings = load_settings()
+    if args.api_key is None and settings.youtube_api_key:
+        args.api_key = settings.youtube_api_key
+
     config = load_niche(args.niche)
     adapter = _build_adapter(args)
+
+    use_mongo = args.storage == "mongo" or (
+        args.storage == "auto" and bool(settings.mongodb_uri)
+    )
+    if use_mongo:
+        if not settings.mongodb_uri:
+            raise SystemExit("MONGODB_URI is required when --storage mongo is selected")
+        from youtube_radar.db.circuit_breaker import CircuitBreaker as DBCircuitBreaker
+        from youtube_radar.db.client import ensure_indexes, get_database
+        from youtube_radar.db.quota import QuotaLedger as DBQuotaLedger
+        from youtube_radar.db.repositories import Repository
+        from youtube_radar.pipeline.mongo_backend import (
+            MongoVideoStore,
+            ProviderBreakerAdapter,
+            ProviderQuotaAdapter,
+        )
+
+        db = get_database(settings.mongodb_uri, settings.mongodb_db_name)
+        ensure_indexes(db)
+        repo = Repository(db)
+        store: VideoStore = MongoVideoStore(repo, niche=args.niche, source=args.source)
+        quota: QuotaLedger = ProviderQuotaAdapter(
+            DBQuotaLedger(db), provider="youtube_search", cost_override=1
+        )
+        breaker: CircuitBreaker = ProviderBreakerAdapter(DBCircuitBreaker(), provider=args.source)
+    else:
+        store = InMemoryVideoStore()
+        quota = InMemoryQuotaLedger()
+        breaker = InMemoryCircuitBreaker()
+
     runner = Runner(
         adapter=adapter,
-        store=InMemoryVideoStore(),
-        quota=InMemoryQuotaLedger(),
-        breaker=InMemoryCircuitBreaker(),
+        store=store,
+        quota=quota,
+        breaker=breaker,
     )
 
     async def _run() -> dict[str, Any]:
