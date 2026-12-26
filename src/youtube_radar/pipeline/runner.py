@@ -226,6 +226,7 @@ def main(argv: list[str] | None = None) -> int:
             "idea-cards",
             "topics",
             "signals",
+            "cycle",
         ],
         required=True,
     )
@@ -476,6 +477,63 @@ def main(argv: list[str] | None = None) -> int:
             "result": {"items_fetched": len(items), "keywords": kws},
         }
         print(json.dumps(out, default=str) if args.as_json else f"signals: {out['result']}")
+        return 0
+
+    if args.mode == "cycle":
+        if not use_mongo:
+            raise SystemExit("--mode cycle requires MongoDB (--storage mongo / MONGODB_URI)")
+        from dataclasses import asdict
+        from youtube_radar.config import load_config
+        from youtube_radar.learning.rewards import evaluate_pending_rewards
+        from youtube_radar.pipeline.evaluate import evaluate_and_alert
+        from youtube_radar.telegram.bot import TelegramBot
+        from youtube_radar.telegram.callbacks import MongoFeedbackStore
+        from youtube_radar.topics.detector import detect_rising_topics
+
+        app_cfg = load_config()
+        niche_cfg = app_cfg.niches.get(args.niche)
+        bot = None
+        callbacks_drained = 0
+        if settings.telegram_token and settings.telegram_chat_id:
+            bot = TelegramBot(
+                token=settings.telegram_token,
+                chat_id=settings.telegram_chat_id,
+                store=MongoFeedbackStore(db),
+            )
+            callbacks_drained = bot.drain_updates()
+
+        async def _run_ingest() -> dict[str, Any]:
+            try:
+                return await runner.run("all", config)
+            finally:
+                if hasattr(adapter, "aclose"):
+                    await adapter.aclose()
+
+        ingest_out = asyncio.run(_run_ingest())
+        eval_res = evaluate_and_alert(
+            repo,
+            niche=args.niche,
+            bot=bot,
+            filters_config=niche_cfg.filters if niche_cfg else None,
+            blocklist_terms=niche_cfg.blocklist_terms if niche_cfg else None,
+            max_age_hours=config.snapshot_window_hours,
+        )
+        videos = repo.list_tracking_videos(max_age_hours=48, niche=args.niche)
+        channels = {c.channel_id: c for c in repo.list_channels()}
+        topic_alerts = detect_rising_topics(videos, channels, niche=args.niche)
+        updated_keywords = evaluate_pending_rewards(repo, keyword_repo=repo)
+        out = {
+            "mode": "cycle",
+            "result": {
+                "callbacks_drained": callbacks_drained,
+                "discover": ingest_out["discover"],
+                "snapshot": ingest_out["snapshot"],
+                "evaluate": eval_res.to_dict(),
+                "topics": {"count": len(topic_alerts), "alerts": [asdict(a) for a in topic_alerts]},
+                "learn": {"updated_keywords": len(updated_keywords)},
+            },
+        }
+        print(json.dumps(out, default=str) if args.as_json else f"cycle: {out['result']}")
         return 0
 
     async def _run() -> dict[str, Any]:

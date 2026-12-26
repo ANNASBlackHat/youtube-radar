@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from pathlib import Path
+import os
 from typing import Literal
 
 import yaml
@@ -191,12 +192,54 @@ class AppConfig(BaseModel):
         return self.niches[niche_key]
 
 
+_KAGGLE_SECRET_KEYS = (
+    "YOUTUBE_API_KEY",
+    "MONGODB_URI",
+    "MONGODB_DB_NAME",
+    "TELEGRAM_TOKEN",
+    "TELEGRAM_CHAT_ID",
+    "GEMINI_API_KEY",
+    "GEMINI_MODEL",
+    "MONID_API_KEY",
+    "MUNID_API_KEY",
+)
+
+
+def is_kaggle_environment() -> bool:
+    """Return True when running inside a Kaggle Notebook environment."""
+    return bool(os.environ.get("KAGGLE_KERNEL_RUN_TYPE")) or Path("/kaggle/working").is_dir()
+
+
+def _load_kaggle_secrets(*, override: bool = False) -> None:
+    """Populate environment variables from Kaggle UserSecretsClient when available."""
+    if not is_kaggle_environment():
+        return
+    try:
+        from kaggle_secrets import UserSecretsClient  # type: ignore[import-not-found]
+    except ImportError:
+        return
+    try:
+        client = UserSecretsClient()
+    except Exception:
+        return
+    for key in _KAGGLE_SECRET_KEYS:
+        if not override and os.environ.get(key):
+            continue
+        try:
+            value = client.get_secret(key)
+        except Exception:
+            continue
+        if value is not None and str(value).strip():
+            os.environ[key] = str(value).strip()
+
+
 def load_settings(
     env_file: Path | str | None = DEFAULT_ENV_PATH,
     *,
     override: bool = False,
 ) -> Settings:
-    """Load environment settings via python-dotenv and pydantic-settings."""
+    """Load environment settings from Kaggle secrets (if on Kaggle), .env, and process env."""
+    _load_kaggle_secrets(override=override)
     resolved_env: Path | None = None
     if env_file is not None:
         candidate = Path(env_file)

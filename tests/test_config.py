@@ -138,3 +138,35 @@ def test_get_niche_raises_for_unknown_key() -> None:
     cfg = load_config(niches_path=NICHES_PATH, env_file=None)
     with pytest.raises(KeyError, match="unknown_niche"):
         cfg.get_niche("unknown_niche")
+
+
+def test_load_settings_reads_kaggle_secrets_when_detected(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import sys
+    import types
+
+    _clear_env(monkeypatch)
+    monkeypatch.setenv("KAGGLE_KERNEL_RUN_TYPE", "Batch")
+
+    class _FakeUserSecretsClient:
+        def get_secret(self, label: str) -> str:
+            secrets = {
+                "YOUTUBE_API_KEY": "kaggle-yt-key",
+                "MONGODB_URI": "mongodb+srv://kaggle-user:pass@cluster.mongodb.net/",
+                "MUNID_API_KEY": "kaggle-monid-key",
+            }
+            if label not in secrets:
+                raise KeyError(label)
+            return secrets[label]
+
+    fake_mod = types.ModuleType("kaggle_secrets")
+    fake_mod.UserSecretsClient = _FakeUserSecretsClient  # type: ignore[attr-defined]
+    monkeypatch.setitem(sys.modules, "kaggle_secrets", fake_mod)
+
+    settings = load_settings(env_file=None)
+    assert settings.youtube_api_key == "kaggle-yt-key"
+    assert settings.mongodb_uri == "mongodb+srv://kaggle-user:pass@cluster.mongodb.net/"
+    assert settings.monid_api_key == "kaggle-monid-key"
+    assert settings.telegram_token == ""
+    assert settings.gemini_model == "gemini-flash-lite-latest"

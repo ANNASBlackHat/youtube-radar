@@ -73,3 +73,16 @@ colab-onepercent stop -s youtube-radar
 ```
 
 > Note: `--upload-env` is only enabled in session mode so secrets are transferred via file upload (`chmod 600`) instead of command-line arguments.
+
+## Running on Kaggle (Scheduled Daily)
+
+Add your keys as **Kaggle Notebook Secrets** (`YOUTUBE_API_KEY`, `MONGODB_URI`, `TELEGRAM_TOKEN`, `TELEGRAM_CHAT_ID`, `GEMINI_API_KEY`, `MONID_API_KEY`). `load_settings()` automatically detects Kaggle (`KAGGLE_KERNEL_RUN_TYPE` / `/kaggle/working`) and reads them via `kaggle_secrets.UserSecretsClient`:
+
+```bash
+git clone https://github.com/ANNASBlackHat/youtube-radar.git
+cd youtube-radar
+pip install -q -e .
+python -m youtube_radar.pipeline.runner --mode cycle --niche space_science --storage mongo --json
+```
+
+`--mode cycle` drains any pending Telegram feedback button clicks, runs discovery + snapshots, evaluates & sends alerts, checks topic alerts, and updates keyword bandit rewards in a single scheduled pass.

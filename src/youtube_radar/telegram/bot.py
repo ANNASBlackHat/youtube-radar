@@ -362,6 +362,33 @@ class TelegramBot:
             self._offset = update.get("update_id", 0) + 1
         return True
 
+    def drain_updates(self) -> int:
+        """Non-blocking drain of all pending updates (for scheduled batch runs)."""
+
+        processed = 0
+        while True:
+            try:
+                updates = self.client.get_updates(
+                    self._offset, timeout=0, limit=self.limit
+                )
+            except httpx.HTTPError as exc:
+                log.warning("drain_updates getUpdates failed: %s", exc)
+                break
+            if not updates:
+                break
+            for update in updates:
+                self.handle_update(update)
+                self._offset = update.get("update_id", 0) + 1
+                processed += 1
+            if len(updates) < self.limit:
+                break
+        if processed and self._offset is not None:
+            try:
+                self.client.get_updates(self._offset, timeout=0, limit=1)
+            except httpx.HTTPError:
+                pass
+        return processed
+
     def run(self) -> None:
         """Block, polling getUpdates until SIGINT/SIGTERM.
 
