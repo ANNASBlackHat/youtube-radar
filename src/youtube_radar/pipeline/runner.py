@@ -214,7 +214,7 @@ def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="youtube_radar.pipeline.runner")
     parser.add_argument(
         "--mode",
-        choices=["discover", "snapshot", "all", "evaluate"],
+        choices=["discover", "snapshot", "all", "evaluate", "watch", "learn", "metrics"],
         required=True,
     )
     parser.add_argument("--niche", required=True)
@@ -311,6 +311,56 @@ def main(argv: list[str] | None = None) -> int:
         else:
             for key, value in out.items():
                 print(f"{key}: {value}")
+        return 0
+
+    if args.mode == "watch":
+        if not use_mongo:
+            raise SystemExit("--mode watch requires MongoDB (--storage mongo / MONGODB_URI)")
+        from dataclasses import asdict
+        from youtube_radar.channels.watcher import poll_watched_channels
+
+        rss_adapter = RSSAdapter()
+        api_adapter = YouTubeAPIAdapter(args.api_key) if args.api_key else None
+
+        async def _watch() -> Any:
+            try:
+                return await poll_watched_channels(
+                    repo,
+                    rss_adapter,
+                    api_adapter=api_adapter,
+                    niche=args.niche,
+                )
+            finally:
+                for client in (rss_adapter, api_adapter):
+                    if client is not None and hasattr(client, "aclose"):
+                        await client.aclose()
+
+        watch_res = asyncio.run(_watch())
+        out = {"mode": "watch", "result": asdict(watch_res)}
+        print(json.dumps(out, default=str) if args.as_json else f"watch: {out['result']}")
+        return 0
+
+    if args.mode == "learn":
+        if not use_mongo:
+            raise SystemExit("--mode learn requires MongoDB (--storage mongo / MONGODB_URI)")
+        from youtube_radar.learning.rewards import evaluate_pending_rewards
+
+        updated = evaluate_pending_rewards(repo, keyword_repo=repo)
+        out = {"mode": "learn", "result": {"updated_keywords": len(updated)}}
+        print(json.dumps(out, default=str) if args.as_json else f"learn: {out['result']}")
+        return 0
+
+    if args.mode == "metrics":
+        if not use_mongo:
+            raise SystemExit("--mode metrics requires MongoDB (--storage mongo / MONGODB_URI)")
+        from dataclasses import asdict
+        from youtube_radar.metrics.weekly import compute_weekly_metrics, format_weekly_metrics_message
+
+        report = compute_weekly_metrics(db, niche=args.niche)
+        if args.as_json:
+            print(json.dumps({"mode": "metrics", "result": asdict(report)}, default=str))
+        else:
+            print(format_weekly_metrics_message(report))
         return 0
 
     async def _run() -> dict[str, Any]:
