@@ -328,7 +328,13 @@ def main(argv: list[str] | None = None) -> int:
                 f"cmd = [sys.executable, '-m', {args.module!r}, *{forwarded_args!r}]\n"
                 "env = os.environ.copy()\n"
                 f"env['PYTHONPATH'] = {os.path.join(remote_dir, 'src')!r} + os.pathsep + env.get('PYTHONPATH', '')\n"
-                "subprocess.check_call(cmd, env=env)\n"
+                "res = subprocess.run(cmd, env=env, text=True, capture_output=True)\n"
+                "if res.stdout:\n"
+                "    print(res.stdout, end='')\n"
+                "if res.stderr:\n"
+                "    print(res.stderr, end='', file=sys.stderr)\n"
+                "if res.returncode != 0:\n"
+                "    raise SystemExit(res.returncode)\n"
             )
         else:
             script_path = Path(args.script).resolve()
@@ -345,7 +351,13 @@ def main(argv: list[str] | None = None) -> int:
                 f"cmd = [sys.executable, {remote_script!r}, *{forwarded_args!r}]\n"
                 "env = os.environ.copy()\n"
                 f"env['PYTHONPATH'] = {os.path.join(remote_dir, 'src')!r} + os.pathsep + env.get('PYTHONPATH', '')\n"
-                "subprocess.check_call(cmd, env=env)\n"
+                "res = subprocess.run(cmd, env=env, text=True, capture_output=True)\n"
+                "if res.stdout:\n"
+                "    print(res.stdout, end='')\n"
+                "if res.stderr:\n"
+                "    print(res.stderr, end='', file=sys.stderr)\n"
+                "if res.returncode != 0:\n"
+                "    raise SystemExit(res.returncode)\n"
             )
 
         _exec_python_on_session(

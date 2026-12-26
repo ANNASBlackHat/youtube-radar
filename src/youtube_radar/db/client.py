@@ -33,6 +33,15 @@ def get_database(
         raise ValueError("uri must be a non-empty string")
     if client is None:
         client_kwargs.setdefault("tz_aware", True)
+        if "tlsCAFile" not in client_kwargs and (
+            uri.startswith("mongodb+srv://") or client_kwargs.get("tls")
+        ):
+            try:
+                import certifi
+
+                client_kwargs["tlsCAFile"] = certifi.where()
+            except ImportError:
+                pass
         client = MongoClient(uri, **client_kwargs)
     return client[db_name]
 
