@@ -224,6 +224,8 @@ def main(argv: list[str] | None = None) -> int:
             "metrics",
             "enrich",
             "idea-cards",
+            "topics",
+            "signals",
         ],
         required=True,
     )
@@ -430,6 +432,50 @@ def main(argv: list[str] | None = None) -> int:
         cards = [generate_idea_card(v, client=ai_client).model_dump() for v in alerted]
         out = {"mode": "idea-cards", "result": {"count": len(cards), "cards": cards}}
         print(json.dumps(out, default=str) if args.as_json else f"idea-cards: {out['result']}")
+        return 0
+
+    if args.mode == "topics":
+        if not use_mongo:
+            raise SystemExit("--mode topics requires MongoDB (--storage mongo / MONGODB_URI)")
+        from dataclasses import asdict
+        from youtube_radar.topics.detector import detect_rising_topics
+
+        videos = repo.list_tracking_videos(max_age_hours=48, niche=args.niche)
+        channels = {c.channel_id: c for c in repo.list_channels()}
+        alerts = detect_rising_topics(videos, channels, niche=args.niche)
+        out = {
+            "mode": "topics",
+            "result": {"count": len(alerts), "alerts": [asdict(a) for a in alerts]},
+        }
+        print(json.dumps(out, default=str) if args.as_json else f"topics: {out['result']}")
+        return 0
+
+    if args.mode == "signals":
+        from youtube_radar.config import load_config
+        from youtube_radar.signals.extractor import extract_signal_keywords
+        from youtube_radar.signals.feeds import OutsideSignalFetcher
+
+        app_cfg = load_config()
+        niche_cfg = app_cfg.niches.get(args.niche)
+        fetcher = OutsideSignalFetcher()
+
+        async def _signals() -> list[Any]:
+            try:
+                return await fetcher.fetch_all()
+            finally:
+                if hasattr(fetcher, "aclose"):
+                    await fetcher.aclose()
+
+        items = asyncio.run(_signals())
+        kws = extract_signal_keywords(
+            items,
+            blocklist_terms=niche_cfg.blocklist_terms if niche_cfg else None,
+        )
+        out = {
+            "mode": "signals",
+            "result": {"items_fetched": len(items), "keywords": kws},
+        }
+        print(json.dumps(out, default=str) if args.as_json else f"signals: {out['result']}")
         return 0
 
     async def _run() -> dict[str, Any]:
