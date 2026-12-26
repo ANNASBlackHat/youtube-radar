@@ -117,7 +117,7 @@ async def sync_channels_for_videos(
                     norm_v = fetched_videos.get(v.video_id)
                     if norm_v and norm_v.channel_id:
                         v.channel_id = norm_v.channel_id
-                        repo._db.videos.update_one(
+                        repo.db.videos.update_one(
                             {"video_id": v.video_id},
                             {
                                 "$set": {
