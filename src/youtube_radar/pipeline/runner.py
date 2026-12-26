@@ -1,0 +1,250 @@
+"""CLI / Colab entrypoint for the discovery & snapshot pipeline.
+
+Usage::
+
+    python -m youtube_radar.pipeline.runner --mode discover --niche space_science
+    python -m youtube_radar.pipeline.runner --mode snapshot --niche space_science
+    python -m youtube_radar.pipeline.runner --mode all      --niche space_science
+
+The runner wires adapters + storage + quota ledger + circuit breaker. The
+default implementations in this module are in-memory stand-ins; the merged
+``db/`` layer can supply production ones through the same constructor
+injection (see :class:`Runner`).
+"""
+
+from __future__ import annotations
+
+import argparse
+import asyncio
+import datetime as _dt
+import json
+import logging
+from typing import Any
+
+from youtube_radar.pipeline.discover import run_discovery
+from youtube_radar.pipeline.protocols import (
+    CircuitBreaker,
+    NicheConfig,
+    QuotaLedger,
+    VideoStore,
+)
+from youtube_radar.pipeline.snapshot import run_snapshot
+from youtube_radar.sources.base import NormalizedSnapshot, NormalizedVideo, SearchQuery
+from youtube_radar.sources.rss import RSSAdapter
+from youtube_radar.sources.youtube_api import YouTubeAPIAdapter
+
+log = logging.getLogger(__name__)
+
+# --------------------------------------------------------------------- #
+# Default in-memory implementations of the pipeline Protocols.
+# Production: swap these for db/ backends (owner's parallel worker).
+# --------------------------------------------------------------------- #
+
+
+class InMemoryVideoStore:
+    """Minimal :class:`VideoStore` stand-in with a status filter."""
+
+    def __init__(self) -> None:
+        self._videos: dict[str, NormalizedVideo] = {}
+        self._statuses: dict[str, str] = {}
+        self._snapshots: list[NormalizedSnapshot] = []
+
+    def save_video(self, video: NormalizedVideo) -> None:
+        self._videos[video.video_id] = video
+        self._statuses.setdefault(video.video_id, "tracking")
+
+    def save_snapshot(self, snapshot: NormalizedSnapshot) -> None:
+        self._snapshots.append(snapshot)
+
+    def known_video_ids(self) -> set[str]:
+        return set(self._videos)
+
+    def load_tracked_videos(
+        self, max_age: _dt.timedelta, now: _dt.datetime | None = None
+    ) -> list[NormalizedVideo]:
+        now = now or _dt.datetime.now(_dt.timezone.utc)
+        cutoff = now - max_age
+        out = []
+        for vid, video in self._videos.items():
+            if self._statuses.get(vid) != "tracking":
+                continue
+            if video.published_at is None:
+                continue
+            if video.published_at >= cutoff:
+                out.append(video)
+        return out
+
+
+class InMemoryQuotaLedger:
+    """Simple per-period quota ledger; ``available`` decrements on record."""
+
+    def __init__(self, period_quota: int = 60000) -> None:
+        self._remaining = period_quota
+
+    def check_available(self, cost: int = 1) -> bool:
+        return self._remaining >= cost
+
+    def record(self, cost: int) -> None:
+        self._remaining -= cost
+
+
+class InMemoryCircuitBreaker:
+    """Trips after ``fail_threshold`` consecutive failures."""
+
+    def __init__(self, fail_threshold: int = 3) -> None:
+        self._fails = 0
+        self._threshold = fail_threshold
+
+    def record_success(self) -> None:
+        self._fails = 0
+
+    def record_failure(self) -> None:
+        self._fails += 1
+
+    @property
+    def open(self) -> bool:
+        return self._fails >= self._threshold
+
+
+# --------------------------------------------------------------------- #
+# Niche configuration
+# --------------------------------------------------------------------- #
+
+DEFAULT_NICHES: dict[str, NicheConfig] = {
+    "space_science": NicheConfig(
+        niche="space_science",
+        keywords=["space documentary", "NASA documentary", "telescope"],
+        watched_channels=[],
+    ),
+}
+
+
+def load_niche(niche: str) -> NicheConfig:
+    if niche in DEFAULT_NICHES:
+        return DEFAULT_NICHES[niche]
+    return NicheConfig(niche=niche, keywords=[niche.replace("_", " ")])
+
+
+# --------------------------------------------------------------------- #
+# Runner
+# --------------------------------------------------------------------- #
+
+
+class Runner:
+    """Wires an adapter + storage + quota + breaker and runs the pipeline.
+
+    Adapters, storage, quota, and breaker are all injectable; the runner
+    itself is transport-agnostic so it can be driven from a CLI or Colab.
+    """
+
+    def __init__(
+        self,
+        *,
+        adapter: Any,
+        store: VideoStore | None = None,
+        quota: QuotaLedger | None = None,
+        breaker: CircuitBreaker | None = None,
+    ) -> None:
+        self.adapter = adapter
+        self.store: VideoStore = store or InMemoryVideoStore()
+        self.quota: QuotaLedger = quota or InMemoryQuotaLedger()
+        self.breaker: CircuitBreaker = breaker or InMemoryCircuitBreaker()
+
+    async def discover(self, config: NicheConfig) -> Any:
+        return await run_discovery(
+            adapter=self.adapter,
+            config=config,
+            store=self.store,
+            quota=self.quota,
+            breaker=self.breaker,
+        )
+
+    async def snapshot(self, config: NicheConfig) -> Any:
+        return await run_snapshot(
+            adapter=self.adapter,
+            config=config,
+            store=self.store,
+        )
+
+    async def run(self, mode: str, config: NicheConfig) -> dict[str, Any]:
+        if mode == "discover":
+            result = await self.discover(config)
+            return {"mode": mode, "result": result.to_dict()}
+        if mode == "snapshot":
+            result = await self.snapshot(config)
+            return {"mode": mode, "result": result.to_dict()}
+        if mode == "all":
+            d = await self.discover(config)
+            s = await self.snapshot(config)
+            return {
+                "mode": "all",
+                "discover": d.to_dict(),
+                "snapshot": s.to_dict(),
+            }
+        raise ValueError(f"unknown mode {mode!r}")
+
+
+# --------------------------------------------------------------------- #
+# CLI
+# --------------------------------------------------------------------- #
+
+
+def _build_adapter(args: argparse.Namespace) -> Any:
+    if args.source == "rss":
+        return RSSAdapter()
+    return YouTubeAPIAdapter(args.api_key)
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(prog="youtube_radar.pipeline.runner")
+    parser.add_argument(
+        "--mode",
+        choices=["discover", "snapshot", "all"],
+        required=True,
+    )
+    parser.add_argument("--niche", required=True)
+    parser.add_argument(
+        "--source",
+        choices=["youtube_api", "rss"],
+        default="youtube_api",
+    )
+    parser.add_argument("--api-key", default=None)
+    parser.add_argument("--json", action="store_true", dest="as_json")
+    parser.add_argument("--log-level", default="WARNING")
+    args = parser.parse_args(argv)
+
+    logging.basicConfig(level=args.log_level.upper())
+
+    config = load_niche(args.niche)
+    adapter = _build_adapter(args)
+    runner = Runner(
+        adapter=adapter,
+        store=InMemoryVideoStore(),
+        quota=InMemoryQuotaLedger(),
+        breaker=InMemoryCircuitBreaker(),
+    )
+
+    async def _run() -> dict[str, Any]:
+        try:
+            return await runner.run(args.mode, config)
+        finally:
+            for closer in ("aclose",):
+                if hasattr(adapter, closer):
+                    await getattr(adapter, closer)()
+
+    out = asyncio.run(_run())
+    if args.as_json:
+        print(json.dumps(out, default=str))
+    else:
+        for key, value in out.items():
+            print(f"{key}: {value}")
+    return 0
+
+
+def _cli() -> None:
+    """Entry point for ``python -m youtube_radar.pipeline``."""
+    raise SystemExit(main())
+
+
+if __name__ == "__main__":
+    _cli()
