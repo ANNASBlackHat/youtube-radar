@@ -105,6 +105,21 @@ class NormalizedSnapshot:
         return d
 
 
+@dataclass
+class NormalizedChannel:
+    """Normalized channel metadata returned by channel lookup adapters."""
+
+    channel_id: str
+    title: str | None = None
+    description: str | None = None
+    handle: str | None = None
+    subscriber_count: int | None = None
+    video_count: int | None = None
+    view_count: int | None = None
+    published_at: _dt.datetime | None = None
+    source: str = "youtube_api"
+
+
 @dataclass(frozen=True)
 class SearchQuery:
     """Normalized keyword search request.

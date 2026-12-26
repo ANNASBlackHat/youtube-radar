@@ -11,6 +11,7 @@ import httpx
 from youtube_radar.sources.base import (
     AdapterCapabilities,
     DiscoveryError,
+    NormalizedChannel,
     NormalizedSnapshot,
     NormalizedVideo,
     SearchQuery,
@@ -315,6 +316,47 @@ class YouTubeAPIAdapter:
                     like_count=_int_or_none(stats.get("likeCount")),
                     comment_count=_int_or_none(stats.get("commentCount")),
                     extra={"status": item.get("status")},
+                )
+        return result
+
+    async def batch_get_channels(
+        self, channel_ids: list[str]
+    ) -> dict[str, NormalizedChannel]:
+        """Batched ``channels.list`` calls, up to 50 channel IDs per call.
+
+        Hidden or missing subscriber/video counts remain ``None``, never ``0``.
+        """
+        result: dict[str, NormalizedChannel] = {}
+        for i in range(0, len(channel_ids), 50):
+            chunk = [cid for cid in channel_ids[i : i + 50] if cid]
+            if not chunk:
+                continue
+            data = await self._get(
+                "/channels",
+                params={
+                    "part": "snippet,statistics",
+                    "id": ",".join(chunk),
+                    "maxResults": 50,
+                },
+            )
+            for item in data.get("items", []):
+                cid = item.get("id")
+                if not cid:
+                    continue
+                snippet = item.get("snippet") or {}
+                stats = item.get("statistics") or {}
+                hidden_subs = bool(stats.get("hiddenSubscriberCount"))
+                subs = None if hidden_subs else _int_or_none(stats.get("subscriberCount"))
+                result[cid] = NormalizedChannel(
+                    channel_id=cid,
+                    title=snippet.get("title"),
+                    description=snippet.get("description"),
+                    handle=snippet.get("customUrl"),
+                    subscriber_count=subs,
+                    video_count=_int_or_none(stats.get("videoCount")),
+                    view_count=_int_or_none(stats.get("viewCount")),
+                    published_at=_parse_iso8601(snippet.get("publishedAt")),
+                    source="youtube_api",
                 )
         return result
 

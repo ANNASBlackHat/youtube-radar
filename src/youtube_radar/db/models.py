@@ -177,6 +177,8 @@ class Channel(RadarModel):
         validation_alias=AliasChoices("subscriber_count", "subscribers"),
     )
     video_count: Optional[int] = None
+    recent_median_views: Optional[int] = None
+    channel_created_at: OptionalUTCDateTime = None
     useful_video_count: Optional[int] = None
     last_upload_at: OptionalUTCDateTime = None
     last_checked_at: OptionalUTCDateTime = None

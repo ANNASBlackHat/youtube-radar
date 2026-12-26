@@ -226,6 +226,7 @@ def main(argv: list[str] | None = None) -> int:
             "idea-cards",
             "topics",
             "signals",
+            "sync-channels",
             "cycle",
         ],
         required=True,
@@ -479,12 +480,40 @@ def main(argv: list[str] | None = None) -> int:
         print(json.dumps(out, default=str) if args.as_json else f"signals: {out['result']}")
         return 0
 
+    if args.mode == "sync-channels":
+        if not use_mongo:
+            raise SystemExit("--mode sync-channels requires MongoDB (--storage mongo / MONGODB_URI)")
+        from youtube_radar.pipeline.channels_sync import sync_channels_for_videos
+
+        rss_adapter = RSSAdapter()
+
+        async def _sync_ch() -> Any:
+            try:
+                return await sync_channels_for_videos(
+                    repo,
+                    niche=args.niche,
+                    api_adapter=adapter,
+                    rss_adapter=rss_adapter,
+                    quota_ledger=DBQuotaLedger(db),
+                    breaker=DBCircuitBreaker(),
+                )
+            finally:
+                for client in (adapter, rss_adapter):
+                    if hasattr(client, "aclose"):
+                        await client.aclose()
+
+        sync_res = asyncio.run(_sync_ch())
+        out = {"mode": "sync-channels", "result": sync_res.to_dict()}
+        print(json.dumps(out, default=str) if args.as_json else f"sync-channels: {out['result']}")
+        return 0
+
     if args.mode == "cycle":
         if not use_mongo:
             raise SystemExit("--mode cycle requires MongoDB (--storage mongo / MONGODB_URI)")
         from dataclasses import asdict
         from youtube_radar.config import load_config
         from youtube_radar.learning.rewards import evaluate_pending_rewards
+        from youtube_radar.pipeline.channels_sync import sync_channels_for_videos
         from youtube_radar.pipeline.evaluate import evaluate_and_alert
         from youtube_radar.telegram.bot import TelegramBot
         from youtube_radar.telegram.callbacks import MongoFeedbackStore
@@ -502,14 +531,26 @@ def main(argv: list[str] | None = None) -> int:
             )
             callbacks_drained = bot.drain_updates()
 
-        async def _run_ingest() -> dict[str, Any]:
-            try:
-                return await runner.run("all", config)
-            finally:
-                if hasattr(adapter, "aclose"):
-                    await adapter.aclose()
+        rss_adapter = RSSAdapter()
 
-        ingest_out = asyncio.run(_run_ingest())
+        async def _run_ingest_and_channels() -> tuple[dict[str, Any], dict[str, Any]]:
+            try:
+                ingest = await runner.run("all", config)
+                ch_sync = await sync_channels_for_videos(
+                    repo,
+                    niche=args.niche,
+                    api_adapter=adapter,
+                    rss_adapter=rss_adapter,
+                    quota_ledger=DBQuotaLedger(db),
+                    breaker=DBCircuitBreaker(),
+                )
+                return ingest, ch_sync.to_dict()
+            finally:
+                for client in (adapter, rss_adapter):
+                    if hasattr(client, "aclose"):
+                        await client.aclose()
+
+        ingest_out, channel_sync_out = asyncio.run(_run_ingest_and_channels())
         eval_res = evaluate_and_alert(
             repo,
             niche=args.niche,
@@ -528,6 +569,7 @@ def main(argv: list[str] | None = None) -> int:
                 "callbacks_drained": callbacks_drained,
                 "discover": ingest_out["discover"],
                 "snapshot": ingest_out["snapshot"],
+                "sync_channels": channel_sync_out,
                 "evaluate": eval_res.to_dict(),
                 "topics": {"count": len(topic_alerts), "alerts": [asdict(a) for a in topic_alerts]},
                 "learn": {"updated_keywords": len(updated_keywords)},
