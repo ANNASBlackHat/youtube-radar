@@ -214,7 +214,7 @@ def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="youtube_radar.pipeline.runner")
     parser.add_argument(
         "--mode",
-        choices=["discover", "snapshot", "all"],
+        choices=["discover", "snapshot", "all", "evaluate"],
         required=True,
     )
     parser.add_argument("--niche", required=True)
@@ -279,6 +279,39 @@ def main(argv: list[str] | None = None) -> int:
         quota=quota,
         breaker=breaker,
     )
+
+    if args.mode == "evaluate":
+        if not use_mongo:
+            raise SystemExit("--mode evaluate requires MongoDB (--storage mongo / MONGODB_URI)")
+        from youtube_radar.config import load_config
+        from youtube_radar.pipeline.evaluate import evaluate_and_alert
+        from youtube_radar.telegram.bot import TelegramBot, TelegramClient
+        from youtube_radar.telegram.callbacks import MongoFeedbackStore
+
+        app_cfg = load_config()
+        niche_cfg = app_cfg.niches.get(args.niche)
+        bot = None
+        if settings.telegram_token and settings.telegram_chat_id:
+            bot = TelegramBot(
+                token=settings.telegram_token,
+                chat_id=settings.telegram_chat_id,
+                store=MongoFeedbackStore(db),
+            )
+        eval_res = evaluate_and_alert(
+            repo,
+            niche=args.niche,
+            bot=bot,
+            filters_config=niche_cfg.filters if niche_cfg else None,
+            blocklist_terms=niche_cfg.blocklist_terms if niche_cfg else None,
+            max_age_hours=config.snapshot_window_hours,
+        )
+        out = {"mode": "evaluate", "result": eval_res.to_dict()}
+        if args.as_json:
+            print(json.dumps(out, default=str))
+        else:
+            for key, value in out.items():
+                print(f"{key}: {value}")
+        return 0
 
     async def _run() -> dict[str, Any]:
         try:
