@@ -103,7 +103,7 @@ def timeout_handler(request: httpx.Request) -> httpx.Response:
 
 def test_ai_config_defaults_and_availability():
     config = AIConfig()
-    assert config.model == "gemini-3.5-flash-lite"
+    assert config.model == "gemini-flash-lite-latest"
     assert config.auto_apply_thresholds is False
     assert config.min_ratings_for_auto_apply == 30
     assert config.max_weekly_threshold_change_fraction == pytest.approx(0.2)
