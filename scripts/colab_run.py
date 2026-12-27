@@ -168,8 +168,8 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument(
         "--timeout",
         type=float,
-        default=300.0,
-        help="Execution timeout in seconds without output (default: 300).",
+        default=600.0,
+        help="Execution timeout in seconds without output (default: 600).",
     )
     parser.add_argument(
         "--project-root",
@@ -325,16 +325,16 @@ def main(argv: list[str] | None = None) -> int:
             run_code = (
                 "import os, subprocess, sys\n"
                 f"os.chdir({remote_dir!r})\n"
-                f"cmd = [sys.executable, '-m', {args.module!r}, *{forwarded_args!r}]\n"
+                f"cmd = [sys.executable, '-u', '-m', {args.module!r}, *{forwarded_args!r}]\n"
                 "env = os.environ.copy()\n"
                 f"env['PYTHONPATH'] = {os.path.join(remote_dir, 'src')!r} + os.pathsep + env.get('PYTHONPATH', '')\n"
-                "res = subprocess.run(cmd, env=env, text=True, capture_output=True)\n"
-                "if res.stdout:\n"
-                "    print(res.stdout, end='')\n"
-                "if res.stderr:\n"
-                "    print(res.stderr, end='', file=sys.stderr)\n"
-                "if res.returncode != 0:\n"
-                "    raise SystemExit(res.returncode)\n"
+                "proc = subprocess.Popen(cmd, env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, bufsize=1)\n"
+                "assert proc.stdout is not None\n"
+                "for line in proc.stdout:\n"
+                "    print(line, end='', flush=True)\n"
+                "rc = proc.wait()\n"
+                "if rc != 0:\n"
+                "    raise SystemExit(rc)\n"
             )
         else:
             script_path = Path(args.script).resolve()
@@ -348,16 +348,16 @@ def main(argv: list[str] | None = None) -> int:
             run_code = (
                 "import os, subprocess, sys\n"
                 f"os.chdir({remote_dir!r})\n"
-                f"cmd = [sys.executable, {remote_script!r}, *{forwarded_args!r}]\n"
+                f"cmd = [sys.executable, '-u', {remote_script!r}, *{forwarded_args!r}]\n"
                 "env = os.environ.copy()\n"
                 f"env['PYTHONPATH'] = {os.path.join(remote_dir, 'src')!r} + os.pathsep + env.get('PYTHONPATH', '')\n"
-                "res = subprocess.run(cmd, env=env, text=True, capture_output=True)\n"
-                "if res.stdout:\n"
-                "    print(res.stdout, end='')\n"
-                "if res.stderr:\n"
-                "    print(res.stderr, end='', file=sys.stderr)\n"
-                "if res.returncode != 0:\n"
-                "    raise SystemExit(res.returncode)\n"
+                "proc = subprocess.Popen(cmd, env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, bufsize=1)\n"
+                "assert proc.stdout is not None\n"
+                "for line in proc.stdout:\n"
+                "    print(line, end='', flush=True)\n"
+                "rc = proc.wait()\n"
+                "if rc != 0:\n"
+                "    raise SystemExit(rc)\n"
             )
 
         _exec_python_on_session(
