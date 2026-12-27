@@ -1,11 +1,12 @@
-"""Extract specific planet/comet/mission/catalog names from outside signals.
+"""Extract specific names and curiosity concepts from outside signals.
 
-The spec's instruction for outside signals is to "Search for the specific new
-name (planet, comet, mission)" -- not the generic topic words.  This module
-turns :class:`SignalItem` records (from NASA, ESA, arXiv astro-ph, r/space)
-into a small list of searchable names such as ``K2-18b``, ``3I/ATLAS``,
-``C/2025 A1``, ``Europa Clipper``, ``TOI-700 d``, ``JWST`` or
-``TRAPPIST-1e`` while discarding filler words and blocklisted terms.
+Turns :class:`SignalItem` records (from NASA, ESA, arXiv astro-ph, r/space,
+Quanta Magazine, Phys.org, r/askscience) into a small list of searchable
+names such as ``K2-18b``, ``3I/ATLAS``, ``C/2025 A1``, ``Europa Clipper``,
+``TOI-700 d``, ``JWST`` or ``TRAPPIST-1e`` alongside compelling curiosity and
+concept phrases such as ``3-body problem``, ``origin of water``,
+``time crystals`` or ``dark energy``, while discarding filler words and
+blocklisted terms.
 """
 
 from __future__ import annotations
@@ -72,7 +73,7 @@ _NOISE_WORDS: frozenset[str] = frozenset(
 #: Multi-word phrases that are generic topics, not specific names.
 _NOISE_PHRASES: frozenset[str] = frozenset(
     {
-        "brown dwarf", "dark energy", "dark matter", "event horizon",
+        "brown dwarf", "event horizon",
         "event horizon telescope", "big bang", "black hole", "black holes",
         "solar system", "milky way", "milky way galaxy", "north star",
         "red dwarf", "rogue planet", "rogue planets", "space telescope",
@@ -345,6 +346,263 @@ _ACRONYM_RE = re.compile(
     r"(?<![\w\-])[A-Z][A-Z0-9]{1,7}(?:-[A-Z0-9]{1,8})*(?![\w\-])"
 )
 
+#: Curated curiosity/concept phrases that drive serendipitous discovery.
+_KNOWN_CONCEPTS: tuple[str, ...] = (
+    "black hole information paradox",
+    "bose-einstein condensate",
+    "room-temperature superconductor",
+    "pair-instability supernova",
+    "fine-structure constant",
+    "double-slit experiment",
+    "simulation hypothesis",
+    "holographic principle",
+    "gravitational lensing",
+    "antimatter asymmetry",
+    "quantum entanglement",
+    "wave-particle duality",
+    "rare earth hypothesis",
+    "cosmological constant",
+    "false vacuum decay",
+    "three-body problem",
+    "quark-gluon plasma",
+    "grandfather paradox",
+    "banach-tarski paradox",
+    "quantum tunneling",
+    "hawking radiation",
+    "bootstrap paradox",
+    "kardashev scale",
+    "baryon asymmetry",
+    "schrödinger's cat",
+    "schrodinger's cat",
+    "zero-point energy",
+    "supermassive black hole",
+    "primordial black hole",
+    "rogue black hole",
+    "cosmic inflation",
+    "information paradox",
+    "quantum gravity",
+    "quantum computer",
+    "quantum computers",
+    "quantum mechanics",
+    "boltzmann brains",
+    "alcubierre drive",
+    "maxwell's demon",
+    "laplace's demon",
+    "olbers' paradox",
+    "olbers paradox",
+    "boltzmann brain",
+    "frame dragging",
+    "hubble tension",
+    "3-body problem",
+    "n-body problem",
+    "drake equation",
+    "great attractor",
+    "string theory",
+    "arrow of time",
+    "tidal locking",
+    "quantum eraser",
+    "casimir effect",
+    "fermi paradox",
+    "time crystals",
+    "time dilation",
+    "cmb cold spot",
+    "strange matter",
+    "vacuum decay",
+    "false vacuum",
+    "dyson sphere",
+    "great filter",
+    "twin paradox",
+    "neutron star",
+    "quantum foam",
+    "time crystal",
+    "time travel",
+    "dark energy",
+    "dark matter",
+    "higgs boson",
+    "boötes void",
+    "bootes void",
+    "dark forest",
+    "unruh effect",
+    "big crunch",
+    "big bounce",
+    "white hole",
+    "cosmic web",
+    "heat death",
+    "zeno effect",
+    "big rip",
+    "magnetar",
+    "kugelblitz",
+    "panspermia",
+    "abiogenesis",
+)
+
+#: Stop words that terminate a ``<trigger> of <object>`` curiosity phrase.
+_PHRASE_STOP_WORDS: frozenset[str] = frozenset(
+    {
+        "a", "an", "about", "according", "actually", "affects", "after", "all",
+        "allows", "also", "and", "any", "appear", "appears", "are", "around",
+        "as", "at", "be", "because", "become", "becomes", "been", "before",
+        "begins", "being", "between", "breaks", "but", "by", "can", "causes",
+        "challenge", "challenges", "changes", "comes", "confuses", "contains",
+        "continue", "continues", "could", "creates", "defies", "defy",
+        "depends", "did", "differs", "do", "does", "drives", "during", "ends",
+        "even", "ever", "every", "exist", "exists", "explain", "explained",
+        "explains", "fascinates", "follows", "for", "forms", "found", "from",
+        "gets", "goes", "grows", "had", "happen", "happens", "has", "have",
+        "helps", "hides", "holds", "how", "if", "impacts", "in", "includes",
+        "influences", "inside", "into", "involves", "is", "it", "its", "just",
+        "keeps", "leads", "lies", "like", "looks", "makes", "matter",
+        "matters", "may", "means", "might", "more", "most", "moves", "near",
+        "needs", "new", "not", "now", "occur", "occurs", "of", "on", "only",
+        "or", "other", "our", "out", "over", "prove", "proves", "puzzles",
+        "really", "remain", "remains", "requires", "revealed", "reveals",
+        "says", "seem", "seems", "shapes", "show", "showed", "shows", "since",
+        "sits", "so", "solved", "some", "stands", "starts", "stays", "still",
+        "suggest", "suggests", "than", "that", "the", "their", "them", "then",
+        "there", "these", "they", "this", "those", "through", "to", "today",
+        "turns", "under", "unsolved", "up", "via", "violate", "violates",
+        "was", "were", "what", "when", "where", "which", "while", "who", "why",
+        "will", "with", "without", "work", "works", "would", "yet",
+    }
+)
+
+#: Generic meta words that are not interesting objects of ``<trigger> of ...``.
+_META_NOISE_WORDS: frozenset[str] = frozenset(
+    {
+        "study", "studies", "paper", "papers", "team", "teams", "news",
+        "research", "researchers", "scientist", "scientists", "report",
+        "reports", "data", "video", "videos", "image", "images", "photo",
+        "photos", "mission", "missions", "update", "updates", "week", "month",
+        "year", "years", "day", "days", "thing", "things", "way", "ways",
+        "science", "everything", "nothing", "something", "anything", "it",
+        "us", "you", "me",
+    }
+)
+
+#: Leading modifier words rejected in generic ``<modifier> <trigger>`` phrases.
+_MODIFIER_STOP_WORDS: frozenset[str] = _PHRASE_STOP_WORDS | _META_NOISE_WORDS | frozenset(
+    {
+        "actual", "adverse", "almost", "already", "amazing", "ancient",
+        "another", "artificial", "bad", "basic", "best", "better", "big",
+        "biggest", "biological", "both", "bright", "broad", "chemical",
+        "classic", "clear", "clinical", "cold", "common", "complex", "cool",
+        "crazy", "current", "deep", "different", "direct", "double", "early",
+        "easy", "economic", "either", "emerging", "entire", "exact",
+        "existing", "famous", "fast", "few", "first", "full", "fundamental",
+        "future", "general", "giant", "global", "good", "great", "growing",
+        "hard", "health", "high", "hot", "huge", "human", "incredible",
+        "indirect", "interesting", "key", "known", "large", "largest", "last",
+        "late", "latest", "least", "less", "likely", "little", "local", "long",
+        "low", "main", "major", "many", "massive", "mild", "minor", "modern",
+        "much", "mysterious", "narrow", "natural", "nearly", "negative",
+        "neither", "net", "newest", "next", "no", "none", "normal", "old",
+        "oldest", "ongoing", "open", "own", "past", "persistent", "physical",
+        "political", "positive", "possible", "potential", "practical",
+        "previous", "primary", "quite", "rather", "real", "recent",
+        "remaining", "remarkable", "right", "same", "secondary", "serious",
+        "several", "severe", "short", "side", "similar", "simple", "single",
+        "slow", "small", "smallest", "social", "solving", "special",
+        "specific", "strange", "strong", "such", "surprising", "technical",
+        "tiny", "total", "true", "false", "typical", "underlying",
+        "unexpected", "unknown", "usual", "very", "visual", "weak", "weird",
+        "whole", "wide", "worse", "worst", "wrong", "young",
+    }
+)
+
+_KNOWN_CONCEPT_RE = re.compile(
+    r"(?<!\w)(?:"
+    + "|".join(re.escape(name) for name in sorted(_KNOWN_CONCEPTS, key=len, reverse=True))
+    + r")(?!\w)",
+    re.IGNORECASE,
+)
+
+# Curiosity phrases such as "origin of water", "mystery of dark energy",
+# "physics of black holes", "fate of the universe".
+_CURIOSITY_OF_RE = re.compile(
+    r"""(?<![A-Za-z0-9])
+    (?:origin|origins|mystery|mysteries|paradox|nature|fate|birth|death|
+       physics|problem|secret|secrets|puzzle|enigma|science)
+    \s+of\s+
+    (?:the\s+)?
+    [A-Za-z0-9][A-Za-z0-9'’\-]*(?:\s+[A-Za-z0-9][A-Za-z0-9'’\-]*){0,3}
+    (?![A-Za-z0-9])""",
+    re.VERBOSE | re.IGNORECASE,
+)
+
+# Named concept suffixes such as "3-body problem", "Fermi paradox",
+# "Mpemba effect", "Riemann hypothesis", "Hubble tension".
+_CONCEPT_SUFFIX_RE = re.compile(
+    r"""(?<![A-Za-z0-9\-])
+    (?:[A-Za-z0-9][A-Za-z0-9'’\-]*\s+){1,2}
+    (?:paradox|problem|hypothesis|conjecture|theorem|anomaly|
+       effect|principle|duality|equation|syndrome|tension|catastrophe)
+    (?![A-Za-z0-9])""",
+    re.VERBOSE | re.IGNORECASE,
+)
+
+_WORD_SPAN_RE = re.compile(r"\S+")
+
+
+def _trim_curiosity_of_match(match: re.Match[str]) -> tuple[int, int, str] | None:
+    """Trim trailing stop words from a ``<trigger> of <object>`` match."""
+    raw = match.group(0)
+    spans = [(m.start(), m.end(), m.group(0)) for m in _WORD_SPAN_RE.finditer(raw)]
+    if len(spans) < 3:
+        return None
+    # spans[0] is the trigger, spans[1] is "of".
+    idx = 2
+    if idx < len(spans) and _bare_token(spans[idx][2]) == "the":
+        idx += 1
+    content_start = idx
+    content_end = content_start
+    while content_end < len(spans):
+        tok = _bare_token(spans[content_end][2])
+        if tok in _PHRASE_STOP_WORDS:
+            break
+        content_end += 1
+    content_tokens = [_bare_token(w) for _, _, w in spans[content_start:content_end]]
+    if not content_tokens:
+        return None
+    if all(tok in _META_NOISE_WORDS or tok in _NOISE_WORDS and tok in _META_NOISE_WORDS for tok in content_tokens):
+        return None
+    if len(content_tokens) == 1 and content_tokens[0] in _META_NOISE_WORDS:
+        return None
+    end_rel = spans[content_end - 1][1]
+    start_abs = match.start() + spans[0][0]
+    end_abs = match.start() + end_rel
+    return start_abs, end_abs, raw[spans[0][0]:end_rel]
+
+
+def _trim_concept_suffix_match(match: re.Match[str]) -> tuple[int, int, str] | None:
+    """Trim leading stop/noise modifiers from a ``<modifier> <trigger>`` match."""
+    raw = match.group(0)
+    spans = [(m.start(), m.end(), m.group(0)) for m in _WORD_SPAN_RE.finditer(raw)]
+    if len(spans) < 2:
+        return None
+    # Last span is the trigger word (paradox, problem, effect, ...).
+    keep_start = len(spans) - 1
+    while keep_start > 0:
+        tok_raw = spans[keep_start - 1][2]
+        tok = _bare_token(tok_raw)
+        has_special = any(ch.isdigit() or ch == "-" for ch in tok_raw)
+        if not has_special and (tok in _MODIFIER_STOP_WORDS or tok in _MONTH_WORDS):
+            break
+        keep_start -= 1
+    if keep_start >= len(spans) - 1:
+        return None
+    # Reject if the outermost modifier word itself is generic noise.
+    first_raw = spans[keep_start][2]
+    first_tok = _bare_token(first_raw)
+    if not any(ch.isdigit() or ch == "-" for ch in first_raw):
+        if first_tok in _NOISE_WORDS or first_tok in _MONTH_WORDS:
+            return None
+    start_rel = spans[keep_start][0]
+    end_rel = spans[-1][1]
+    start_abs = match.start() + start_rel
+    end_abs = match.start() + end_rel
+    return start_abs, end_abs, raw[start_rel:end_rel]
+
+
 _KNOWN_NAME_RE = re.compile(
     r"(?<!\w)(?:"
     + "|".join(re.escape(name) for name in sorted(_KNOWN_NAMES, key=len, reverse=True))
@@ -438,6 +696,18 @@ def _collect_matches(text: str) -> list[tuple[int, int, str, int]]:
     for m in _ACRONYM_RE.finditer(text):
         token = m.group(0)
         matches.append((m.start(), m.end(), token, 3))
+    for m in _KNOWN_CONCEPT_RE.finditer(text):
+        matches.append((m.start(), m.end(), m.group(0), 4))
+    for m in _CURIOSITY_OF_RE.finditer(text):
+        trimmed = _trim_curiosity_of_match(m)
+        if trimmed is not None:
+            s, e, phrase = trimmed
+            matches.append((s, e, phrase, 5))
+    for m in _CONCEPT_SUFFIX_RE.finditer(text):
+        trimmed = _trim_concept_suffix_match(m)
+        if trimmed is not None:
+            s, e, phrase = trimmed
+            matches.append((s, e, phrase, 5))
     return matches
 
 
@@ -445,6 +715,8 @@ def _accept_candidate(candidate: str, priority: int) -> bool:
     cleaned = " ".join(candidate.split()).strip()
     if not cleaned:
         return False
+    if priority in (4, 5):
+        return _normalize_term(cleaned) not in _NOISE_PHRASES
     if _is_noise(cleaned):
         return False
     if priority == 2 and " " in cleaned:
@@ -484,7 +756,7 @@ def extract_signal_keywords(
     blocklist_terms: Sequence[str] | Iterable[str] | None = None,
     max_keywords: int | None = 20,
 ) -> list[str]:
-    """Extract specific names (planets, comets, missions, catalogs) from signals.
+    """Extract specific names and curiosity concepts from outside signals.
 
     Parameters
     ----------
@@ -499,9 +771,11 @@ def extract_signal_keywords(
     Returns
     -------
     list[str]
-        Deduplicated specific names in first-seen order.  Generic noise such
-        as ``"space"``, ``"NASA"``, ``"new planet"`` or ``"study"`` is
-        dropped, as are blocklisted terms.
+        Deduplicated specific names (planets, comets, missions, catalogs) and
+        compelling curiosity/concept phrases (e.g. ``"3-body problem"``,
+        ``"origin of water"``, ``"time crystals"``, ``"dark energy"``) in
+        first-seen order.  Generic noise such as ``"space"``, ``"NASA"``,
+        ``"new planet"`` or ``"study"`` is dropped, as are blocklisted terms.
     """
     blocklist = _compile_blocklist(blocklist_terms)
     results: list[str] = []

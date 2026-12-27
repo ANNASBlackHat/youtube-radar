@@ -18,6 +18,12 @@ niches:
       - "why can't we go to {place}"
       - "what {probe} actually saw"
       - "scariest {place} in space"
+      - "where did {thing} come from"
+      - "the {topic} paradox"
+      - "physics of {topic}"
+      - "unsolved mystery of {topic}"
+      - "why {topic} breaks physics"
+      - "how {topic} actually works"
     blocklist_terms:
       - "flat earth"
       - "astrology"

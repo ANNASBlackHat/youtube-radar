@@ -49,6 +49,12 @@ def test_load_niches_space_science_defaults() -> None:
         "why can't we go to {place}",
         "what {probe} actually saw",
         "scariest {place} in space",
+        "where did {thing} come from",
+        "the {topic} paradox",
+        "physics of {topic}",
+        "unsolved mystery of {topic}",
+        "why {topic} breaks physics",
+        "how {topic} actually works",
     ]
     assert niche.blocklist_terms == ["flat earth", "astrology"]
     assert niche.discovery.published_after_hours == 48

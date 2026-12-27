@@ -1,9 +1,10 @@
-"""Outside-signal feeds for YouTube Radar (NASA, ESA, arXiv astro-ph, r/space).
+"""Outside-signal feeds for YouTube Radar.
 
-The handover spec calls for "NASA and ESA news feeds, arXiv astro-ph,
-r/space. Search for the specific new name (planet, comet, mission)."  This
-module normalizes those feeds into :class:`SignalItem` records and then the
-companion :mod:`youtube_radar.signals.extractor` pulls the specific names out.
+Fetches science and space news feeds — NASA, ESA, arXiv ``astro-ph``,
+``r/space``, Quanta Magazine, Phys.org Space News, and ``r/askscience`` — and
+normalizes them into :class:`SignalItem` records.  The companion
+:mod:`youtube_radar.signals.extractor` pulls specific names and curiosity
+concepts out of those items.
 
 Design notes:
 - RSS 2.0, Atom 1.0, arXiv's RSS flavour, and Reddit's ``.rss``/``.json``
@@ -40,6 +41,9 @@ DEFAULT_FEEDS: dict[str, str] = {
     "esa": "https://www.esa.int/rssfeed/Our_Activities/Space_News",
     "arxiv": "https://rss.arxiv.org/rss/astro-ph",
     "reddit": "https://www.reddit.com/r/space/.rss",
+    "quanta": "https://www.quantamagazine.org/feed/",
+    "physorg": "https://phys.org/rss-feed/space-news/",
+    "askscience": "https://www.reddit.com/r/askscience/.rss",
 }
 
 #: Aliases accepted when callers build a custom feed mapping.
@@ -50,6 +54,13 @@ FEED_ALIASES: dict[str, str] = {
     "arxivist": "arxiv",
     "nasa_news": "nasa",
     "esa_news": "esa",
+    "quanta_magazine": "quanta",
+    "quantamagazine": "quanta",
+    "phys.org": "physorg",
+    "phys_org": "physorg",
+    "r/askscience": "askscience",
+    "r-askscience": "askscience",
+    "ask_science": "askscience",
 }
 
 _TAG_RE = re.compile(r"<[^>]+>")
@@ -386,10 +397,11 @@ def _normalize_feeds(
 
 
 class OutsideSignalFetcher:
-    """Fetch and normalize NASA/ESA/arXiv/r-space outside signals.
+    """Fetch and normalize outside-signal space and science feeds.
 
-    ``feeds`` defaults to :data:`DEFAULT_FEEDS`; tests can pass a custom
-    mapping of ``{source: url}``.  ``transport`` accepts an
+    ``feeds`` defaults to :data:`DEFAULT_FEEDS` (NASA, ESA, arXiv ``astro-ph``,
+    ``r/space``, Quanta Magazine, Phys.org, and ``r/askscience``); tests can
+    pass a custom mapping of ``{source: url}``.  ``transport`` accepts an
     ``httpx.MockTransport`` (or any httpx transport).
     """
 

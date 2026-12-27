@@ -1,12 +1,12 @@
-"""Unit tests for Phase 5 outside signals (feeds + specific-name extraction).
+"""Unit tests for Phase 5 outside signals (feeds + keyword/concept extraction).
 
 HTTP is mocked with ``httpx.MockTransport`` (no real network).  Covers:
-- RSS 2.0 / Atom 1.0 / arXiv astro-ph feed parsing (NASA, ESA, arXiv).
-- r/space parsing from both Atom ``.rss`` and ``.json`` feeds.
+- RSS 2.0 / Atom 1.0 / arXiv astro-ph / Quanta Magazine / Phys.org feed parsing.
+- r/space and r/askscience parsing from both Atom ``.rss`` and ``.json`` feeds.
 - Missing values stay ``None`` (never empty string or 0).
 - Per-feed failure isolation: one failing feed does not drop the others.
-- Specific-name extraction (planets, comets, missions, catalogs) and
-  blocklist / generic-noise filtering.
+- Specific-name extraction (planets, comets, missions, catalogs), curiosity
+  concept phrases, and blocklist / generic-noise filtering.
 """
 
 from __future__ import annotations
@@ -19,6 +19,7 @@ from typing import Any
 import httpx
 
 from youtube_radar.signals import (
+    DEFAULT_FEEDS,
     OutsideSignalFetcher,
     SignalFetchError,
     SignalItem,
@@ -117,6 +118,68 @@ REDDIT_JSON = {
                     "permalink": "/r/space/comments/min1/min/",
                 },
             },
+        ]
+    }
+}
+
+QUANTA_RSS = """<?xml version="1.0" encoding="UTF-8"?>
+<rss version="2.0" xmlns:content="http://purl.org/rss/1.0/modules/content/">
+  <channel>
+    <title>Quanta Magazine</title>
+    <item>
+      <title>How Time Crystals Challenge the Laws of Thermodynamics</title>
+      <link>https://www.quantamagazine.org/time-crystals-20261226/</link>
+      <pubDate>Sat, 26 Dec 2026 15:00:00 +0000</pubDate>
+      <description><![CDATA[<p>Physicists probe new phases of time crystals and dark energy.</p>]]></description>
+    </item>
+    <item>
+      <title>The 3-Body Problem Gets a Surprising Solution</title>
+      <link>https://www.quantamagazine.org/three-body-20261225/</link>
+      <pubDate>Fri, 25 Dec 2026 12:00:00 +0000</pubDate>
+    </item>
+  </channel>
+</rss>
+"""
+
+PHYSORG_RSS = """<?xml version="1.0" encoding="UTF-8"?>
+<rss version="2.0">
+  <channel>
+    <title>Space News - Phys.org</title>
+    <item>
+      <title>New clues on the origin of water on Earth</title>
+      <link>https://phys.org/news/2026-12-origin-water-earth.html</link>
+      <pubDate>Sat, 26 Dec 2026 10:00:00 +0000</pubDate>
+      <description>Samples shed light on the origin of water and the Hubble tension.</description>
+    </item>
+  </channel>
+</rss>
+"""
+
+ASKSCIENCE_RSS = """<?xml version="1.0" encoding="UTF-8"?>
+<feed xmlns="http://www.w3.org/2005/Atom">
+  <title>r/askscience</title>
+  <entry>
+    <title>Why does the Fermi paradox remain unsolved?</title>
+    <link rel="alternate" href="https://www.reddit.com/r/askscience/comments/ask123/fermi/"/>
+    <id>t3_ask123</id>
+    <updated>2026-12-26T20:00:00+00:00</updated>
+    <content type="html">&lt;p&gt;Curious about the physics of quantum entanglement too.&lt;/p&gt;</content>
+  </entry>
+</feed>
+"""
+
+ASKSCIENCE_JSON = {
+    "data": {
+        "children": [
+            {
+                "kind": "t3",
+                "data": {
+                    "title": "What is the Mpemba effect?",
+                    "permalink": "/r/askscience/comments/ask456/mpemba/",
+                    "created_utc": 1798315200.0,
+                    "selftext": "Can hot water really freeze faster than cold water?",
+                },
+            }
         ]
     }
 }
@@ -442,3 +505,120 @@ def test_extract_max_keywords_limit_and_empty_input():
     assert len(extract_signal_keywords(items, max_keywords=2)) == 2
     assert extract_signal_keywords([], max_keywords=20) == []
     assert extract_signal_keywords(items, max_keywords=0) == []
+
+
+# --------------------------------------------------------------------------- #
+# broader curiosity/science feeds and concept extraction tests
+# --------------------------------------------------------------------------- #
+
+
+def test_default_feeds_include_curiosity_sources():
+    assert DEFAULT_FEEDS["quanta"] == "https://www.quantamagazine.org/feed/"
+    assert DEFAULT_FEEDS["physorg"] == "https://phys.org/rss-feed/space-news/"
+    assert "reddit.com/r/askscience" in DEFAULT_FEEDS["askscience"]
+    for existing in ("nasa", "esa", "arxiv", "reddit"):
+        assert existing in DEFAULT_FEEDS
+
+
+def test_parse_quanta_physorg_and_askscience_feeds():
+    quanta_items = parse_feed(QUANTA_RSS, source="quanta")
+    assert len(quanta_items) == 2
+    assert quanta_items[0].source == "quanta"
+    assert quanta_items[0].title == "How Time Crystals Challenge the Laws of Thermodynamics"
+    assert quanta_items[0].url == "https://www.quantamagazine.org/time-crystals-20261226/"
+    assert quanta_items[1].summary is None
+
+    physorg_items = parse_feed(PHYSORG_RSS, source="physorg")
+    assert len(physorg_items) == 1
+    assert physorg_items[0].source == "physorg"
+    assert physorg_items[0].url == "https://phys.org/news/2026-12-origin-water-earth.html"
+    assert physorg_items[0].published_at == _dt.datetime(
+        2026, 12, 26, 10, 0, tzinfo=_dt.timezone.utc
+    )
+
+    ask_rss_items = parse_feed(ASKSCIENCE_RSS, source="askscience")
+    assert len(ask_rss_items) == 1
+    assert ask_rss_items[0].source == "askscience"
+    assert ask_rss_items[0].title == "Why does the Fermi paradox remain unsolved?"
+    assert ask_rss_items[0].summary == "Curious about the physics of quantum entanglement too."
+
+    ask_json_items = parse_feed(
+        json.dumps(ASKSCIENCE_JSON).encode(),
+        source="askscience",
+        content_type="application/json",
+    )
+    assert len(ask_json_items) == 1
+    assert ask_json_items[0].title == "What is the Mpemba effect?"
+    assert ask_json_items[0].url == "https://www.reddit.com/r/askscience/comments/ask456/mpemba/"
+
+
+def test_fetcher_fetches_all_default_feeds_with_partial_failure_isolation():
+    transport = _transport(
+        {
+            DEFAULT_FEEDS["nasa"]: (503, b"unavailable", "text/plain"),
+            DEFAULT_FEEDS["esa"]: ESA_ATOM,
+            DEFAULT_FEEDS["arxiv"]: ARXIV_RSS,
+            DEFAULT_FEEDS["reddit"]: REDDIT_RSS,
+            DEFAULT_FEEDS["quanta"]: QUANTA_RSS,
+            DEFAULT_FEEDS["physorg"]: httpx.ReadTimeout("timeout"),
+            DEFAULT_FEEDS["askscience"]: ASKSCIENCE_RSS,
+        }
+    )
+    fetcher = OutsideSignalFetcher(transport=transport)
+    items = fetcher.fetch_all()
+
+    sources = {item.source for item in items}
+    assert sources == {"esa", "arxiv", "reddit", "quanta", "askscience"}
+    assert set(fetcher.last_errors) == {"nasa", "physorg"}
+    assert "503" in fetcher.last_errors["nasa"]
+    assert "timeout" in fetcher.last_errors["physorg"]
+
+
+def test_extract_curiosity_concept_phrases_and_respects_blocklist():
+    items = [
+        SignalItem(
+            source="quanta",
+            title="The 3-body problem and time crystals",
+            summary="New clues on dark energy and the origin of water on Earth.",
+        ),
+        SignalItem(
+            source="askscience",
+            title="Why does the Fermi paradox matter?",
+            summary="What about the Mpemba effect and the physics of quantum entanglement?",
+        ),
+        SignalItem(
+            source="reddit",
+            title="Mystery of flat earth and the astrology paradox",
+            summary="Origin of the universe remains captivating.",
+        ),
+    ]
+    keywords = extract_signal_keywords(
+        items,
+        blocklist_terms=["flat earth", "astrology"],
+        max_keywords=20,
+    )
+    lowered = {k.casefold() for k in keywords}
+    for expected in (
+        "3-body problem",
+        "time crystals",
+        "dark energy",
+        "origin of water",
+        "fermi paradox",
+        "mpemba effect",
+        "physics of quantum entanglement",
+        "origin of the universe",
+    ):
+        assert expected in lowered, f"missing {expected!r} in {keywords!r}"
+    assert all("flat earth" not in k for k in lowered)
+    assert all("astrology" not in k for k in lowered)
+
+
+def test_extract_curiosity_filters_generic_meta_phrases():
+    items = [
+        SignalItem(
+            source="physorg",
+            title="The problem of science and the mystery of the new study",
+            summary="A big problem for the research team, causing a weird effect.",
+        )
+    ]
+    assert extract_signal_keywords(items) == []
