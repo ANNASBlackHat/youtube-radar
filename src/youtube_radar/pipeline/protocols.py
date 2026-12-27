@@ -71,6 +71,7 @@ class NicheConfig:
     snapshot_window_hours: int = 72
     search_window_hours: int = 48
     search_order: str = "date"
+    search_orders: list[str] | None = None
 
     def __post_init__(self) -> None:
         if self.watched_channels is None:

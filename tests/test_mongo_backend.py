@@ -120,4 +120,4 @@ def test_runner_with_mongo_backend_end_to_end() -> None:
     assert len(snaps) == 1
     assert snaps[0].view_count == 1500
     assert snaps[0].like_count is None
-    assert ledger.remaining("youtube_search") == 99
+    assert ledger.remaining("youtube_search") == 98

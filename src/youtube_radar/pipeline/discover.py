@@ -168,34 +168,37 @@ async def run_discovery(
     all_videos: list[NormalizedVideo] = []
 
     fallback_used = False
+    orders = list(config.search_orders) if config.search_orders else [config.search_order]
     for keyword in config.keywords:
         if fallback_used:
             break
-        query = SearchQuery(
-            keyword=keyword,
-            order=config.search_order,
-            published_after=published_after,
-            language="en",
-            max_results=50,
-        )
-        try:
-            found = await _search_one_keyword(adapter, query, quota, breaker)
-        except (QuotaExhaustedError, DiscoveryError):
-            log.warning(
-                "keyword %r failed; falling back to watched channels",
-                keyword,
+        for order in orders:
+            query = SearchQuery(
+                keyword=keyword,
+                order=order,
+                published_after=published_after,
+                language="en",
+                max_results=50,
             )
-            fallback_used = True
-            all_videos.extend(
-                await _watch_channels(adapter, config.watched_channels)
-            )
-            break
-        for v in found:
-            # Record which keyword found this video, preserving any
-            # previously-tagged provenance keywords.
-            v.keywords = list(dict.fromkeys([keyword, *list(v.keywords or [])]))
-            all_videos.append(v)
-        result.found += len(found)
+            try:
+                found = await _search_one_keyword(adapter, query, quota, breaker)
+            except (QuotaExhaustedError, DiscoveryError):
+                log.warning(
+                    "keyword %r (order=%s) failed; falling back to watched channels",
+                    keyword,
+                    order,
+                )
+                fallback_used = True
+                all_videos.extend(
+                    await _watch_channels(adapter, config.watched_channels)
+                )
+                break
+            for v in found:
+                # Record which keyword found this video, preserving any
+                # previously-tagged provenance keywords.
+                v.keywords = list(dict.fromkeys([keyword, *list(v.keywords or [])]))
+                all_videos.append(v)
+            result.found += len(found)
 
     new_videos, deduped = _dedupe(store, all_videos)
     result.deduplicated = deduped

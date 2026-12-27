@@ -353,6 +353,49 @@ def test_in_memory_quota_and_breaker():
     quota.record(50)
     assert quota.check_available(cost=1) is False
 
+
+def test_discovery_runs_multiple_search_orders_and_dedupes():
+    seen_orders: list[str] = []
+
+    class _MultiOrderAdapter:
+        capabilities = AdapterCapabilities(
+            source_name="youtube_api",
+            supports_time_window=True,
+            supports_recency_sort=True,
+            supports_keyword_search=True,
+        )
+
+        async def search(self, query: SearchQuery) -> list[NormalizedVideo]:
+            seen_orders.append(query.order)
+            assert query.published_after is not None
+            if query.order == "date":
+                return [NormalizedVideo(video_id="v_shared"), NormalizedVideo(video_id="v_date")]
+            return [NormalizedVideo(video_id="v_shared"), NormalizedVideo(video_id="v_views")]
+
+        async def fetch_video(self, video_id: str) -> NormalizedVideo:
+            return NormalizedVideo(video_id=video_id, title=video_id)
+
+    store = _Store()
+    quota = _Quota()
+    cfg = NicheConfig(
+        niche="space_science",
+        keywords=["black hole"],
+        search_orders=["date", "viewCount"],
+    )
+    res = _run(
+        run_discovery(
+            adapter=_MultiOrderAdapter(),
+            config=cfg,
+            store=store,
+            quota=quota,
+            breaker=_Breaker(),
+        )
+    )
+    assert seen_orders == ["date", "viewCount"]
+    assert res.new == 3
+    assert res.deduplicated == 1
+    assert quota.records == [50, 50]
+
     breaker = InMemoryCircuitBreaker(fail_threshold=2)
     assert breaker.open is False
     breaker.record_failure()

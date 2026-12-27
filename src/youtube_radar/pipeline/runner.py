@@ -132,6 +132,7 @@ def load_niche(niche: str) -> NicheConfig:
                 watched_channels=[],
                 snapshot_window_hours=nc.discovery.snapshot_max_age_hours,
                 search_window_hours=nc.discovery.published_after_hours,
+                search_orders=["date", "viewCount"],
             )
     except Exception:
         pass
