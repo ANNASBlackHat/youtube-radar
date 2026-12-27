@@ -25,6 +25,7 @@ from youtube_radar.ai.tasks import (
     check_relevance,
     generate_idea_card,
     group_topics,
+    propose_and_register_explore_keywords,
     propose_keywords,
 )
 from youtube_radar.ai.validator import (
@@ -76,5 +77,6 @@ __all__ = [
     "is_protected_field",
     "normalise_text",
     "parse_json_text",
+    "propose_and_register_explore_keywords",
     "propose_keywords",
 ]
