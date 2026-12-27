@@ -299,6 +299,14 @@ class MongoFeedbackStore:
                 "chat_id": chat_id,
             }
         )
+        if action in ("like", "made") and context is not None and context.channel_id:
+            try:
+                from youtube_radar.channels.lifecycle import record_useful_video
+                from youtube_radar.db.repositories import Repository
+
+                record_useful_video(Repository(self._db), context.channel_id)
+            except Exception:
+                pass
 
     def set_channel_status(
         self,

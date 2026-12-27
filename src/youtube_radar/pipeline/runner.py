@@ -511,7 +511,12 @@ def main(argv: list[str] | None = None) -> int:
         if not use_mongo:
             raise SystemExit("--mode cycle requires MongoDB (--storage mongo / MONGODB_URI)")
         from dataclasses import asdict
+        from youtube_radar.ai.client import AIConfig, GeminiClient
+        from youtube_radar.ai.tasks import propose_and_register_explore_keywords
+        from youtube_radar.channels.watcher import poll_watched_channels
         from youtube_radar.config import load_config
+        from youtube_radar.learning.bandit import pick_keywords
+        from youtube_radar.learning.keywords import KeywordManager
         from youtube_radar.learning.rewards import evaluate_pending_rewards
         from youtube_radar.pipeline.channels_sync import sync_channels_for_videos
         from youtube_radar.pipeline.evaluate import evaluate_and_alert
@@ -531,10 +536,24 @@ def main(argv: list[str] | None = None) -> int:
             )
             callbacks_drained = bot.drain_updates()
 
+        # Ensure seeds exist and pick keywords via Thompson sampling bandit.
+        kw_mgr = KeywordManager(repo)
+        kw_mgr.ensure_seed_keywords(args.niche, config.keywords)
+        active_kws = [k for k in repo.list_keywords(niche=args.niche) if k.active]
+        if active_kws:
+            picked = pick_keywords(active_kws, min(len(active_kws), max(7, len(config.keywords))))
+            config.keywords = [k.term for k in picked]
+
         rss_adapter = RSSAdapter()
 
-        async def _run_ingest_and_channels() -> tuple[dict[str, Any], dict[str, Any]]:
+        async def _run_ingest_watch_and_channels() -> tuple[dict[str, Any], dict[str, Any], dict[str, Any]]:
             try:
+                watch_res = await poll_watched_channels(
+                    repo,
+                    rss_adapter,
+                    api_adapter=adapter if hasattr(adapter, "watch_channel") else None,
+                    niche=args.niche,
+                )
                 ingest = await runner.run("all", config)
                 ch_sync = await sync_channels_for_videos(
                     repo,
@@ -544,13 +563,13 @@ def main(argv: list[str] | None = None) -> int:
                     quota_ledger=DBQuotaLedger(db),
                     breaker=DBCircuitBreaker(),
                 )
-                return ingest, ch_sync.to_dict()
+                return asdict(watch_res), ingest, ch_sync.to_dict()
             finally:
                 for client in (adapter, rss_adapter):
                     if hasattr(client, "aclose"):
                         await client.aclose()
 
-        ingest_out, channel_sync_out = asyncio.run(_run_ingest_and_channels())
+        watch_out, ingest_out, channel_sync_out = asyncio.run(_run_ingest_watch_and_channels())
         eval_res = evaluate_and_alert(
             repo,
             niche=args.niche,
@@ -563,16 +582,30 @@ def main(argv: list[str] | None = None) -> int:
         channels = {c.channel_id: c for c in repo.list_channels()}
         topic_alerts = detect_rising_topics(videos, channels, niche=args.niche)
         updated_keywords = evaluate_pending_rewards(repo, keyword_repo=repo)
+
+        ai_client = (
+            GeminiClient(AIConfig(api_key=settings.gemini_api_key, model=settings.gemini_model))
+            if settings.gemini_api_key
+            else None
+        )
+        new_explore_kws = propose_and_register_explore_keywords(
+            repo,
+            niche=args.niche,
+            client=ai_client,
+            blocklist_terms=niche_cfg.blocklist_terms if niche_cfg else None,
+        )
         out = {
             "mode": "cycle",
             "result": {
                 "callbacks_drained": callbacks_drained,
+                "watch": watch_out,
                 "discover": ingest_out["discover"],
                 "snapshot": ingest_out["snapshot"],
                 "sync_channels": channel_sync_out,
                 "evaluate": eval_res.to_dict(),
                 "topics": {"count": len(topic_alerts), "alerts": [asdict(a) for a in topic_alerts]},
                 "learn": {"updated_keywords": len(updated_keywords)},
+                "explore_keywords_added": new_explore_kws,
             },
         }
         print(json.dumps(out, default=str) if args.as_json else f"cycle: {out['result']}")
