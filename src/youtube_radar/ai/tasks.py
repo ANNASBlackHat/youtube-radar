@@ -1002,6 +1002,7 @@ def check_relevance(
     items: Iterable[Any],
     *,
     niche: str = "",
+    niche_description: Optional[str] = None,
     seed_keywords: Iterable[Any] = (),
     blocklist_terms: Iterable[Any] = (),
     client: Optional[GeminiClient] = None,
@@ -1052,7 +1053,7 @@ def check_relevance(
                 "predict virality or view performance. Return JSON of the form "
                 '{"results": [{"video_id": "...", "relevant": true, '
                 '"confidence": 0.0, "reason": "..."}]}.\n\n'
-                f"INPUT:\n{_dump_for_prompt({'niche': niche_label, 'seed_keywords': seeds, 'blocklist_terms': blocklist, 'videos': ai_items})}"
+                f"INPUT:\n{_dump_for_prompt({'niche': niche_label, 'niche_description': _clean_text(niche_description), 'seed_keywords': seeds, 'blocklist_terms': blocklist, 'videos': ai_items})}"
             )
             data = _ask_json(
                 client,

@@ -521,6 +521,7 @@ def main(argv: list[str] | None = None) -> int:
         from youtube_radar.learning.rewards import evaluate_pending_rewards
         from youtube_radar.pipeline.channels_sync import sync_channels_for_videos
         from youtube_radar.pipeline.evaluate import evaluate_and_alert
+        from youtube_radar.pipeline.relevance import run_relevance_check
         from youtube_radar.telegram.bot import TelegramBot
         from youtube_radar.telegram.callbacks import MongoFeedbackStore
         from youtube_radar.topics.detector import detect_rising_topics
@@ -528,25 +529,37 @@ def main(argv: list[str] | None = None) -> int:
         app_cfg = load_config()
         niche_cfg = app_cfg.niches.get(args.niche)
         started_at = _dt.datetime.now(_dt.timezone.utc)
-        if niche_cfg is not None and db.niches.find_one({"key": args.niche}) is None:
-            db.niches.insert_one(
-                {
-                    "key": args.niche,
-                    "name": niche_cfg.name or args.niche.replace("_", " ").title(),
-                    "sentence": f"Rising long-form English videos about {niche_cfg.name or args.niche.replace('_', ' ')}",
-                    "language": niche_cfg.language,
-                    "format": niche_cfg.format,
-                    "seed_keywords": list(niche_cfg.seed_keywords),
-                    "templates": list(niche_cfg.templates),
-                    "blocklist_terms": list(niche_cfg.blocklist_terms),
-                    "discovery": niche_cfg.discovery.model_dump(),
-                    "filters": niche_cfg.filters.model_dump(),
-                    "exploration_share": 0.10,
-                    "timezone": "Asia/Jakarta",
-                    "provider_order": ["youtube_api", "rss", "monid"],
-                    "updated_at": started_at,
-                }
-            )
+        niche_doc = db.niches.find_one({"key": args.niche})
+        if niche_cfg is not None and niche_doc is None:
+            niche_doc = {
+                "key": args.niche,
+                "name": niche_cfg.name or args.niche.replace("_", " ").title(),
+                "sentence": f"Rising long-form English videos about {niche_cfg.name or args.niche.replace('_', ' ')}",
+                "description_version": 1,
+                "language": niche_cfg.language,
+                "format": niche_cfg.format,
+                "seed_keywords": list(niche_cfg.seed_keywords),
+                "templates": list(niche_cfg.templates),
+                "blocklist_terms": list(niche_cfg.blocklist_terms),
+                "discovery": niche_cfg.discovery.model_dump(),
+                "filters": niche_cfg.filters.model_dump(),
+                "exploration_share": 0.10,
+                "timezone": "Asia/Jakarta",
+                "provider_order": ["youtube_api", "rss", "monid"],
+                "updated_at": started_at,
+            }
+            db.niches.insert_one(dict(niche_doc))
+        niche_sentence = (
+            (niche_doc or {}).get("sentence")
+            or (niche_doc or {}).get("description")
+            or None
+        )
+        description_version = int((niche_doc or {}).get("description_version") or 1)
+        effective_seeds = list((niche_doc or {}).get("seed_keywords") or config.keywords)
+        effective_blocklist = list(
+            (niche_doc or {}).get("blocklist_terms")
+            or (niche_cfg.blocklist_terms if niche_cfg else [])
+        )
         bot = None
         callbacks_drained = 0
         if settings.telegram_token and settings.telegram_chat_id:
@@ -592,12 +605,27 @@ def main(argv: list[str] | None = None) -> int:
                         await client.aclose()
 
         watch_out, ingest_out, channel_sync_out = asyncio.run(_run_ingest_watch_and_channels())
+        ai_client = (
+            GeminiClient(AIConfig(api_key=settings.gemini_api_key, model=settings.gemini_model))
+            if settings.gemini_api_key
+            else None
+        )
+        relevance_res = run_relevance_check(
+            repo,
+            niche=args.niche,
+            niche_description=niche_sentence,
+            description_version=description_version,
+            seed_keywords=effective_seeds,
+            blocklist_terms=effective_blocklist,
+            client=ai_client,
+            max_age_hours=config.snapshot_window_hours,
+        )
         eval_res = evaluate_and_alert(
             repo,
             niche=args.niche,
             bot=bot,
             filters_config=niche_cfg.filters if niche_cfg else None,
-            blocklist_terms=niche_cfg.blocklist_terms if niche_cfg else None,
+            blocklist_terms=effective_blocklist,
             max_age_hours=config.snapshot_window_hours,
         )
         videos = repo.list_tracking_videos(max_age_hours=48, niche=args.niche)
@@ -605,16 +633,11 @@ def main(argv: list[str] | None = None) -> int:
         topic_alerts = detect_rising_topics(videos, channels, niche=args.niche)
         updated_keywords = evaluate_pending_rewards(repo, keyword_repo=repo)
 
-        ai_client = (
-            GeminiClient(AIConfig(api_key=settings.gemini_api_key, model=settings.gemini_model))
-            if settings.gemini_api_key
-            else None
-        )
         new_explore_kws = propose_and_register_explore_keywords(
             repo,
             niche=args.niche,
             client=ai_client,
-            blocklist_terms=niche_cfg.blocklist_terms if niche_cfg else None,
+            blocklist_terms=effective_blocklist,
         )
         out = {
             "mode": "cycle",
@@ -624,6 +647,7 @@ def main(argv: list[str] | None = None) -> int:
                 "discover": ingest_out["discover"],
                 "snapshot": ingest_out["snapshot"],
                 "sync_channels": channel_sync_out,
+                "relevance": relevance_res.to_dict(),
                 "evaluate": eval_res.to_dict(),
                 "topics": {"count": len(topic_alerts), "alerts": [asdict(a) for a in topic_alerts]},
                 "learn": {"updated_keywords": len(updated_keywords)},
