@@ -143,4 +143,8 @@ def test_runner_cycle_mode_end_to_end(
     assert payload["result"]["learn"]["updated_keywords"] == 0
 
     repo = Repository(db)
-    assert repo.get_video("vid_cycle_1") is not None
+    saved = repo.get_video("vid_cycle_1")
+    assert saved is not None
+    assert saved.view_count == 1800
+    assert db.niches.find_one({"key": "space_science"}) is not None
+    assert db.run_logs.count_documents({"mode": "cycle", "status": "ok"}) == 1

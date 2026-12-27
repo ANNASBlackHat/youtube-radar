@@ -96,6 +96,7 @@ class Settings(BaseSettings):
     mongodb_db_name: str = "youtube_radar"
     telegram_token: str = ""
     telegram_chat_id: str = ""
+    telegram_use_webhook: bool = False
     gemini_api_key: str = ""
     gemini_model: str = "gemini-flash-lite-latest"
     monid_api_key: str = ""

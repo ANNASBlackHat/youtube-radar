@@ -94,7 +94,25 @@ def evaluate_and_alert(
             blocklist_terms=blocklist_terms,
             now=now,
         )
+        filter_checks = [
+            {
+                "rule": "hard_filter",
+                "passed": decision.passed,
+                "reason": decision.reason,
+                "channel_tier": decision.channel_tier,
+            }
+        ]
         if not decision.passed:
+            repo.db.videos.update_one(
+                {"video_id": video.video_id},
+                {
+                    "$set": {
+                        "filter_checks": filter_checks,
+                        "topic": video.finding_keyword,
+                        "updated_at": now,
+                    }
+                },
+            )
             repo.update_video_status(video.video_id, "rejected", reason=decision.reason)
             result.rejected += 1
             continue
@@ -118,6 +136,26 @@ def evaluate_and_alert(
             source=video.source,
         )
         latest_views = snapshots[-1].view_count if snapshots else video.view_count
+        repo.db.videos.update_one(
+            {"video_id": video.video_id},
+            {
+                "$set": {
+                    "topic": video.finding_keyword,
+                    "filter_checks": filter_checks,
+                    "score_details": {
+                        "passed": score_res.passed,
+                        "score": score_res.score,
+                        "views_per_hour": score_res.views_per_hour,
+                        "views_to_subs_ratio": score_res.views_to_subs_ratio,
+                        "age_hours": score_res.age_hours,
+                        "source_used": score_res.source_used,
+                        "reason": score_res.reason,
+                        "near_miss": score_res.near_miss,
+                    },
+                    "updated_at": now,
+                }
+            },
+        )
 
         if not score_res.passed:
             if score_res.near_miss:

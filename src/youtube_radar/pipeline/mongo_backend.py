@@ -91,6 +91,25 @@ class MongoVideoStore:
             kwargs["fetched_at"] = snapshot.captured_at
         doc = Snapshot(**kwargs)
         self._repo.save_snapshot(doc)
+        fetched_at = doc.fetched_at
+        from youtube_radar.db.models import API_DATA_TTL_DAYS
+
+        expires_at = fetched_at + _dt.timedelta(days=API_DATA_TTL_DAYS)
+        self._repo.db.videos.update_one(
+            {"video_id": snapshot.video_id},
+            {
+                "$set": {
+                    "view_count": snapshot.view_count,
+                    "like_count": snapshot.like_count,
+                    "comment_count": snapshot.comment_count,
+                    "api_stats_source": snapshot.source,
+                    "api_stats_fetched_at": fetched_at,
+                    "api_stats_expires_at": expires_at,
+                    "last_snapshot_at": fetched_at,
+                    "updated_at": fetched_at,
+                }
+            },
+        )
 
     def known_video_ids(self) -> set[str]:
         return {

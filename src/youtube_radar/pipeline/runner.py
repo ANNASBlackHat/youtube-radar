@@ -526,6 +526,26 @@ def main(argv: list[str] | None = None) -> int:
 
         app_cfg = load_config()
         niche_cfg = app_cfg.niches.get(args.niche)
+        started_at = _dt.datetime.now(_dt.timezone.utc)
+        if niche_cfg is not None and db.niches.find_one({"key": args.niche}) is None:
+            db.niches.insert_one(
+                {
+                    "key": args.niche,
+                    "name": niche_cfg.name or args.niche.replace("_", " ").title(),
+                    "sentence": f"Rising long-form English videos about {niche_cfg.name or args.niche.replace('_', ' ')}",
+                    "language": niche_cfg.language,
+                    "format": niche_cfg.format,
+                    "seed_keywords": list(niche_cfg.seed_keywords),
+                    "templates": list(niche_cfg.templates),
+                    "blocklist_terms": list(niche_cfg.blocklist_terms),
+                    "discovery": niche_cfg.discovery.model_dump(),
+                    "filters": niche_cfg.filters.model_dump(),
+                    "exploration_share": 0.10,
+                    "timezone": "Asia/Jakarta",
+                    "provider_order": ["youtube_api", "rss", "monid"],
+                    "updated_at": started_at,
+                }
+            )
         bot = None
         callbacks_drained = 0
         if settings.telegram_token and settings.telegram_chat_id:
@@ -534,7 +554,8 @@ def main(argv: list[str] | None = None) -> int:
                 chat_id=settings.telegram_chat_id,
                 store=MongoFeedbackStore(db),
             )
-            callbacks_drained = bot.drain_updates()
+            if not settings.telegram_use_webhook:
+                callbacks_drained = bot.drain_updates()
 
         # Ensure seeds exist and pick keywords via Thompson sampling bandit.
         kw_mgr = KeywordManager(repo)
@@ -608,6 +629,18 @@ def main(argv: list[str] | None = None) -> int:
                 "explore_keywords_added": new_explore_kws,
             },
         }
+        finished_at = _dt.datetime.now(_dt.timezone.utc)
+        db.run_logs.insert_one(
+            {
+                "mode": "cycle",
+                "niche": args.niche,
+                "started_at": started_at,
+                "finished_at": finished_at,
+                "status": "ok",
+                "summary": out["result"],
+                "error": None,
+            }
+        )
         print(json.dumps(out, default=str) if args.as_json else f"cycle: {out['result']}")
         return 0
 
