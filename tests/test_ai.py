@@ -16,6 +16,7 @@ from types import SimpleNamespace
 from typing import Any, Callable
 
 import httpx
+import mongomock
 import pytest
 
 from youtube_radar.ai import (
@@ -31,9 +32,11 @@ from youtube_radar.ai import (
     check_relevance,
     generate_idea_card,
     group_topics,
+    propose_and_register_explore_keywords,
     propose_keywords,
 )
 from youtube_radar.ai.client import parse_json_text
+from youtube_radar.db import Keyword, Repository, Video, ensure_indexes
 
 MODEL = "gemini-2.5-flash"
 
@@ -449,6 +452,191 @@ def test_propose_keywords_rejects_seed_or_trending_origin_and_hop_violations():
     assert codes["trending only"] == "exploration_only"
     assert codes["too deep"] == "hop_limit"
     assert result.accepted_terms == ["good term"]
+
+
+def test_propose_keywords_prompt_requests_lateral_curiosity_expansion():
+    payload = {
+        "keywords": [
+            {
+                "term": "physics paradoxes",
+                "rationale": "adjacent curiosity lane",
+                "confidence": 0.8,
+            }
+        ]
+    }
+    client, _, seen = make_client(lambda request: gemini_response(payload))
+
+    result = propose_keywords(
+        "space_science",
+        existing_keywords=["rogue planet"],
+        winners=[
+            {
+                "title": "Why water worlds defy physics",
+                "tags": ["water worlds", "deep time"],
+                "finding_keyword": "rogue planet",
+            }
+        ],
+        blocklist_terms=["flat earth"],
+        client=client,
+        exploration_budget=5,
+    )
+
+    assert result.used_fallback is False
+    assert result.accepted_terms == ["physics paradoxes"]
+    prompt_text = json.loads(seen[0].content)["contents"][0]["parts"][0]["text"]
+    lowered = prompt_text.lower()
+    assert "lateral" in lowered
+    assert "adjacent" in lowered
+    assert "physics paradoxes" in lowered
+    assert "cosmic origins" in lowered
+    assert "earth and water mysteries" in lowered
+    assert "deep time" in lowered
+    assert "3-body dynamics" in lowered
+    assert "NASA/ESA" in prompt_text
+    assert "Why water worlds defy physics" in prompt_text
+    assert "water worlds" in prompt_text
+
+
+def _ai_repo() -> Repository:
+    db = mongomock.MongoClient()["youtube_radar_ai_test"]
+    ensure_indexes(db)
+    return Repository(db)
+
+
+def test_propose_and_register_explore_keywords_saves_llm_keywords():
+    repo = _ai_repo()
+    repo.upsert_keyword(
+        Keyword(
+            niche="space_science",
+            term="rogue planet",
+            origin="seed",
+            kind="seed",
+            active=True,
+        )
+    )
+    repo.upsert_video_if_new(
+        Video(
+            video_id="v1",
+            title="Why water worlds defy physics",
+            niche="space_science",
+            status="alerted",
+            finding_keyword="rogue planet",
+            tags=["water worlds", "deep time"],
+        )
+    )
+    repo.db.videos.insert_one(
+        {
+            "video_id": "v2",
+            "title": "The 3-body problem that breaks orbits",
+            "niche": "space_science",
+            "status": "tracking",
+            "tags": ["cosmic origins"],
+        }
+    )
+    repo.db.feedback.insert_one(
+        {"video_id": "v2", "niche": "space_science", "action": "like"}
+    )
+
+    payload = {
+        "keywords": [
+            {"term": "cosmic origins", "confidence": 0.9},
+            {"term": "physics paradoxes", "confidence": 0.8},
+            {"term": "flat earth cosmology", "confidence": 0.9},
+            {"term": "Rogue Planet", "confidence": 0.9},
+        ]
+    }
+    client, _, seen = make_client(lambda request: gemini_response(payload))
+
+    registered = propose_and_register_explore_keywords(
+        repo,
+        niche="space_science",
+        client=client,
+        blocklist_terms=["flat earth"],
+        max_new=5,
+    )
+
+    assert registered == ["cosmic origins", "physics paradoxes"]
+    for term in registered:
+        stored = repo.get_keyword("space_science", term)
+        assert stored is not None
+        assert stored.origin == "llm"
+        assert stored.kind == "explore"
+        assert stored.hop == 1
+        assert stored.active is True
+    assert repo.get_keyword("space_science", "flat earth cosmology") is None
+    assert repo.get_keyword("space_science", "Rogue Planet") is None
+
+    # Prompt drew inspiration from both alerted and positively-rated videos.
+    prompt_text = json.loads(seen[0].content)["contents"][0]["parts"][0]["text"]
+    assert "Why water worlds defy physics" in prompt_text
+    assert "The 3-body problem that breaks orbits" in prompt_text
+    assert "cosmic origins" in prompt_text
+    assert "water worlds" in prompt_text
+
+
+def test_propose_and_register_explore_keywords_fallback_filters_blocklist_and_duplicates():
+    repo = _ai_repo()
+    repo.upsert_keyword(
+        Keyword(
+            niche="space_science",
+            term="physics paradoxes",
+            origin="seed",
+            kind="seed",
+            active=True,
+        )
+    )
+
+    registered = propose_and_register_explore_keywords(
+        repo,
+        niche="space_science",
+        client=None,
+        blocklist_terms=["deep time"],
+        max_new=5,
+    )
+
+    # Existing duplicate and blocklisted fallback term are skipped.
+    assert "physics paradoxes" not in registered
+    assert "deep time" not in registered
+    assert registered
+    for term in registered:
+        stored = repo.get_keyword("space_science", term)
+        assert stored is not None
+        assert stored.origin == "llm"
+        assert stored.hop == 1
+        assert stored.active is True
+
+    # A second run finds everything already registered (duplicate skipping).
+    assert (
+        propose_and_register_explore_keywords(
+            repo,
+            niche="space_science",
+            client=None,
+            blocklist_terms=["deep time"],
+            max_new=5,
+        )
+        == []
+    )
+
+
+def test_propose_and_register_explore_keywords_respects_max_new():
+    repo = _ai_repo()
+    payload = {
+        "keywords": [
+            {"term": "cosmic origins", "confidence": 0.9},
+            {"term": "physics paradoxes", "confidence": 0.8},
+            {"term": "deep time", "confidence": 0.8},
+        ]
+    }
+    client, _, _ = make_client(lambda request: gemini_response(payload))
+
+    registered = propose_and_register_explore_keywords(
+        repo,
+        niche="space_science",
+        client=client,
+        blocklist_terms=[],
+        max_new=2,
+    )
+    assert registered == ["cosmic origins", "physics paradoxes"]
 
 
 # ===========================================================================

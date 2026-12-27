@@ -37,6 +37,7 @@ __all__ = [
     "check_relevance",
     "generate_idea_card",
     "group_topics",
+    "propose_and_register_explore_keywords",
     "propose_keywords",
 ]
 
@@ -121,6 +122,7 @@ def _as_mapping(item: Any) -> dict[str, Any]:
         "view_count",
         "views",
         "url",
+        "tags",
     )
     result: dict[str, Any] = {}
     for name in fields:
@@ -473,6 +475,43 @@ def _winner_topics(winners: Iterable[Any]) -> list[str]:
     return topics
 
 
+def _winner_titles_and_tags(
+    winners: Iterable[Any],
+) -> tuple[list[str], list[str]]:
+    """Extract winning titles and tags as lateral-inspiration material."""
+
+    titles: list[str] = []
+    tags: list[str] = []
+    seen_titles: set[str] = set()
+    seen_tags: set[str] = set()
+    for winner in winners or ():
+        entry = _as_mapping(winner)
+        title = _clean_text(entry.get("title"))
+        if title:
+            key = normalise_text(title)
+            if key and key not in seen_titles:
+                seen_titles.add(key)
+                titles.append(title)
+        raw_tags = entry.get("tags")
+        if raw_tags is None:
+            continue
+        if isinstance(raw_tags, str):
+            tag_items: Iterable[Any] = re.split(r"[,\n]", raw_tags)
+        elif isinstance(raw_tags, (list, tuple, set)):
+            tag_items = raw_tags
+        else:
+            tag_items = [raw_tags]
+        for raw_tag in tag_items:
+            tag = _clean_text(raw_tag)
+            if not tag:
+                continue
+            key = normalise_text(tag)
+            if key and key not in seen_tags:
+                seen_tags.add(key)
+                tags.append(tag)
+    return titles, tags
+
+
 def propose_keywords(
     niche: str,
     *,
@@ -503,6 +542,7 @@ def propose_keywords(
     blocklist = [str(term).strip() for term in (blocklist_terms or ()) if str(term).strip()]
     existing = _prepare_existing(existing_keywords, seeds)
     topics = _winner_topics(winners)
+    winning_titles, winning_tags = _winner_titles_and_tags(winners)
 
     validator_obj = validator or AIProposalValidator(
         config=getattr(client, "config", None),
@@ -534,12 +574,26 @@ def propose_keywords(
             ],
             "blocklist_terms": blocklist,
             "winner_topics": topics,
+            "winning_titles": winning_titles,
+            "winning_tags": winning_tags,
+            "lateral_curiosity_examples": [
+                "physics paradoxes",
+                "cosmic origins",
+                "Earth and water mysteries",
+                "deep time",
+                "3-body dynamics",
+            ],
             "templates": templates_list,
             "max_proposals": limit,
         }
         prompt = (
-            "Propose new discovery keywords for this YouTube niche. New keywords "
-            "must explore fresh angles rather than repeat existing keywords, must "
+            "Propose new discovery keywords for this YouTube niche, valuing "
+            "lateral curiosity expansion. Think laterally and follow adjacent "
+            "curiosity topics inspired by the winning titles and tags -- for "
+            "example physics paradoxes, cosmic origins, Earth and water "
+            "mysteries, deep time, and 3-body dynamics -- NOT just repeating "
+            "NASA/ESA news or existing keywords. New keywords must explore "
+            "fresh adjacent angles rather than repeat existing keywords, must "
             "not contain blocklist terms, and should be plain search phrases "
             "(not exact winning video titles). Return JSON of the form "
             '{"keywords": [{"term": "...", "rationale": "...", '
@@ -595,6 +649,291 @@ def propose_keywords(
     )
     result.used_fallback = not used_ai
     return result
+
+
+# ---------------------------------------------------------------------------
+# 1b. propose_and_register_explore_keywords
+# ---------------------------------------------------------------------------
+
+#: Deterministic lateral-curiosity fallback terms used when Gemini is absent.
+_LATERAL_FALLBACK_TERMS = (
+    "physics paradoxes",
+    "cosmic origins",
+    "Earth and water mysteries",
+    "deep time",
+    "three body problem dynamics",
+)
+_RECENT_VIDEO_LIMIT = 25
+_POSITIVE_FEEDBACK_ACTIONS = frozenset(
+    {"like", "liked", "thumbs_up", "thumbsup", "thumbs up", "👍", "made", "made_this", "made this", "i made this", "i_made_this", "🛠"}
+)
+
+
+def _repo_db(repo: Any) -> Any:
+    """Best-effort access to the underlying Mongo database for feedback."""
+
+    # Check raw Database-compatible objects first: attribute access on a
+    # Database returns Collections rather than raising AttributeError.
+    if hasattr(repo, "list_collection_names"):
+        return repo
+    db = getattr(repo, "db", None)
+    if db is not None and hasattr(db, "list_collection_names"):
+        return db
+    return None
+
+
+def _repo_list_keywords(repo: Any, niche: str) -> list[Any]:
+    lister = getattr(repo, "list_keywords", None)
+    if callable(lister):
+        try:
+            return list(lister(niche=niche) or [])
+        except TypeError:
+            try:
+                return list(lister() or [])
+            except Exception:  # pragma: no cover - defensive
+                return []
+        except Exception:  # pragma: no cover - defensive
+            return []
+    db = _repo_db(repo)
+    if db is not None:
+        try:
+            docs = list(db.keywords.find({"niche": niche}))
+        except Exception:  # pragma: no cover - defensive
+            return []
+        return [dict(doc) for doc in docs]
+    return []
+
+
+def _positive_feedback_video_ids(repo: Any, niche: str) -> list[str]:
+    """Return video ids with positive (like/made) feedback for the niche."""
+
+    db = _repo_db(repo)
+    if db is None:
+        return []
+    try:
+        docs = list(db.feedback.find({}))
+    except Exception:
+        return []
+    video_ids: list[str] = []
+    seen: set[str] = set()
+    for doc in docs:
+        action = None
+        if isinstance(doc, Mapping):
+            action = doc.get("action") or doc.get("feedback") or doc.get("reaction")
+        else:
+            action = (
+                getattr(doc, "action", None)
+                or getattr(doc, "feedback", None)
+                or getattr(doc, "reaction", None)
+            )
+        if str(action or "").strip().lower() not in _POSITIVE_FEEDBACK_ACTIONS:
+            continue
+        doc_niche = doc.get("niche") if isinstance(doc, Mapping) else getattr(doc, "niche", None)
+        if doc_niche not in (None, "") and str(doc_niche) != niche:
+            continue
+        video_id = doc.get("video_id") if isinstance(doc, Mapping) else getattr(doc, "video_id", None)
+        if video_id is None:
+            continue
+        text = str(video_id).strip()
+        if text and text not in seen:
+            seen.add(text)
+            video_ids.append(text)
+    return video_ids
+
+
+def _recent_curiosity_videos(repo: Any, niche: str) -> list[dict[str, Any]]:
+    """Collect recent alerted or positively-rated videos for a niche."""
+
+    entries: list[dict[str, Any]] = []
+    seen: set[str] = set()
+
+    def _add(video: Any) -> None:
+        entry = _as_mapping(video)
+        video_id = str(entry.get("video_id") or entry.get("id") or "").strip()
+        if not video_id or video_id in seen:
+            return
+        entry_niche = entry.get("niche")
+        if entry_niche not in (None, "") and str(entry_niche) != niche:
+            return
+        seen.add(video_id)
+        entries.append(entry)
+
+    lister = getattr(repo, "list_videos", None)
+    if callable(lister):
+        try:
+            alerted = list(
+                lister(niche=niche, status="alerted", limit=_RECENT_VIDEO_LIMIT) or []
+            )
+        except TypeError:
+            alerted = []
+        except Exception:  # pragma: no cover - defensive
+            alerted = []
+        for video in alerted:
+            _add(video)
+    else:
+        db = _repo_db(repo)
+        if db is not None:
+            try:
+                docs = (
+                    db.videos.find({"niche": niche, "status": "alerted"})
+                    .sort([("published_at", -1), ("first_seen_at", -1)])
+                    .limit(_RECENT_VIDEO_LIMIT)
+                )
+                for doc in docs:
+                    _add(doc)
+            except Exception:  # pragma: no cover - defensive
+                pass
+
+    getter = getattr(repo, "get_video", None)
+    db = _repo_db(repo)
+    for video_id in _positive_feedback_video_ids(repo, niche):
+        if video_id in seen:
+            continue
+        video: Any = None
+        if callable(getter):
+            try:
+                video = getter(video_id)
+            except Exception:  # pragma: no cover - defensive
+                video = None
+        if video is None and db is not None:
+            try:
+                video = db.videos.find_one({"video_id": video_id})
+            except Exception:  # pragma: no cover - defensive
+                video = None
+        if video is not None:
+            _add(video)
+    return entries
+
+
+def _default_blocklist_terms(niche: str) -> list[str]:
+    """Best-effort blocklist from config/niches.yaml for a niche."""
+
+    try:
+        from youtube_radar.config import load_config
+
+        app_config = load_config()
+        niche_cfg = app_config.niches.get(niche)
+        if niche_cfg is not None:
+            return list(niche_cfg.blocklist_terms)
+    except Exception:  # pragma: no cover - config is optional here
+        pass
+    return []
+
+
+def _persist_keyword(repo: Any, payload: dict[str, Any]) -> None:
+    upsert = getattr(repo, "upsert_keyword", None)
+    if callable(upsert):
+        upsert(payload)
+        return
+    db = _repo_db(repo)
+    if db is not None:
+        db.keywords.update_one(
+            {"niche": payload["niche"], "term": payload["term"]},
+            {"$set": payload},
+            upsert=True,
+        )
+
+
+def propose_and_register_explore_keywords(
+    repo: Any,
+    *,
+    niche: str,
+    client: Optional[GeminiClient] = None,
+    blocklist_terms: Optional[Iterable[Any]] = None,
+    max_new: int = 5,
+) -> list[str]:
+    """Propose lateral exploration keywords and register the valid ones.
+
+    Reads recent alerted and positively-rated videos for ``niche`` from
+    ``repo`` (their titles and tags seed lateral curiosity inspiration) plus
+    the niche's existing keywords, asks :func:`propose_keywords` for fresh
+    adjacent angles, and persists only proposals accepted by
+    :class:`AIProposalValidator` with ``origin='llm'``, ``hop=1`` and
+    ``active=True``.  Returns the newly registered terms.
+    """
+
+    niche_label = _clean_text(niche)
+    if not niche_label:
+        return []
+    try:
+        limit = max(0, int(max_new))
+    except (TypeError, ValueError):
+        limit = 0
+    if limit == 0:
+        return []
+
+    existing_keywords = _repo_list_keywords(repo, niche_label)
+    existing_terms: set[str] = set()
+    for keyword in existing_keywords:
+        if isinstance(keyword, str):
+            raw_term = keyword
+        elif isinstance(keyword, Mapping):
+            raw_term = str(keyword.get("term") or keyword.get("keyword") or "")
+        else:
+            raw_term = str(
+                getattr(keyword, "term", None)
+                or getattr(keyword, "keyword", None)
+                or ""
+            )
+        normalised = normalise_text(raw_term)
+        if normalised:
+            existing_terms.add(normalised)
+
+    videos = _recent_curiosity_videos(repo, niche_label)
+    winners: list[dict[str, Any]] = []
+    for video in videos:
+        item: dict[str, Any] = {}
+        for field_name in ("video_id", "title", "tags", "finding_keyword", "topic"):
+            if video.get(field_name) is not None:
+                item[field_name] = video[field_name]
+        if item:
+            winners.append(item)
+
+    if blocklist_terms is None:
+        blocklist = _default_blocklist_terms(niche_label)
+    else:
+        blocklist = [
+            str(term).strip()
+            for term in (blocklist_terms or ())
+            if str(term).strip()
+        ]
+
+    result = propose_keywords(
+        niche_label,
+        existing_keywords=existing_keywords,
+        blocklist_terms=blocklist,
+        winners=winners,
+        fallback_terms=_LATERAL_FALLBACK_TERMS,
+        client=client,
+        exploration_budget=limit,
+        max_proposals=limit,
+    )
+
+    registered: list[str] = []
+    seen_new: set[str] = set(existing_terms)
+    for proposal in result.accepted:
+        term = _clean_text(proposal.term)
+        if not term:
+            continue
+        normalised = normalise_text(term)
+        if not normalised or normalised in seen_new:
+            continue
+        payload: dict[str, Any] = {
+            "niche": niche_label,
+            "term": term,
+            "origin": "llm",
+            "kind": "explore",
+            "hop": 1,
+            "active": True,
+        }
+        if proposal.parent_term:
+            payload["parent_term"] = proposal.parent_term
+        if proposal.rationale:
+            payload["rationale"] = proposal.rationale
+        _persist_keyword(repo, payload)
+        seen_new.add(normalised)
+        registered.append(term)
+    return registered
 
 
 # ---------------------------------------------------------------------------
